@@ -19,3 +19,9 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# Capacitor 9 apps build release with R8 (minifyEnabled true). okio references the optional JSR 305 annotations.
+-dontwarn javax.annotation.**
+
+# Capacitor 9 apps build release with R8 (minifyEnabled true). okio references the optional JSR 305 annotations.
+-dontwarn javax.annotation.**
