@@ -27,6 +27,8 @@ interface LoaderRecord {
   leaveTimer?: ReturnType<typeof setTimeout>;
   /** `performance.now()` when the loader became visible. */
   shownAt?: number;
+  /** Presentation order, used by `getState` and implicit `hide`/`setProgress` targets. */
+  presentedSeq?: number;
 }
 
 type RequiredOptions = NativeLoaderShowOptions & {
@@ -44,6 +46,10 @@ type RequiredOptions = NativeLoaderShowOptions & {
 const DEFAULT_COLORS = ['#71f6ff', '#8b5cf6', '#ff4ecd', '#fff7ad'];
 /** Exit is shorter than the 220ms entrance so dismissal feels responsive. */
 const EXIT_DURATION_MS = 160;
+/** `showDelay` / `minVisibleDuration` are clamped to 0..600000 ms (10 minutes). */
+const MAX_TIMING_MS = 600_000;
+
+const clampTiming = (value: number | undefined): number => Math.min(MAX_TIMING_MS, Math.max(0, Number(value) || 0));
 
 interface SavedBackgroundState {
   inert: boolean;
@@ -58,6 +64,9 @@ export class NativeLoaderWeb extends WebPlugin implements NativeLoaderPlugin {
   private records = new Map<string, LoaderRecord>();
   private savedBodyStyle?: Partial<CSSStyleDeclaration>;
   private blockedBackground = new Map<Element, SavedBackgroundState>();
+  private backgroundObserver?: MutationObserver;
+  private announceTimer?: ReturnType<typeof setTimeout>;
+  private presentedCounter = 0;
 
   async configure(options: NativeLoaderConfigureOptions): Promise<void> {
     this.defaults = {
@@ -67,12 +76,16 @@ export class NativeLoaderWeb extends WebPlugin implements NativeLoaderPlugin {
   }
 
   async show(options: NativeLoaderShowOptions = {}): Promise<NativeLoaderShowResult> {
-    const merged = this.normalizeOptions({
-      ...this.defaults,
-      ...options,
-    });
+    const raw = { ...this.defaults, ...options };
+    const merged = this.normalizeOptions(raw);
 
     const existing = this.records.get(merged.id);
+    if (existing && !existing.element) {
+      // Still waiting for `showDelay`: keep the timer and merge only the fields
+      // supplied now, so normalization defaults do not override earlier ones.
+      existing.options = this.normalizeOptions({ ...existing.options, ...raw, id: merged.id });
+      return { id: merged.id };
+    }
     if (existing) {
       // Showing again retargets a loader that is waiting to hide or fading out
       // instead of letting the pending removal swallow the new request.
@@ -89,13 +102,13 @@ export class NativeLoaderWeb extends WebPlugin implements NativeLoaderPlugin {
       record.delayTimer = setTimeout(() => {
         record.delayTimer = undefined;
         if (this.records.get(merged.id) === record) {
-          void this.reveal(record);
+          this.reveal(record);
         }
       }, delay);
       return { id: merged.id };
     }
 
-    await this.reveal(record);
+    this.reveal(record);
     return { id: merged.id };
   }
 
@@ -171,6 +184,7 @@ export class NativeLoaderWeb extends WebPlugin implements NativeLoaderPlugin {
     if (!record.element) {
       if (record.delayTimer) clearTimeout(record.delayTimer);
       this.records.delete(id);
+      this.restoreLayoutIfIdle(options);
       return;
     }
 
@@ -196,6 +210,11 @@ export class NativeLoaderWeb extends WebPlugin implements NativeLoaderPlugin {
   }
 
   async setWebViewLayout(options: NativeLoaderWebViewLayout): Promise<void> {
+    this.applyWebViewLayout(options);
+  }
+
+  /** Synchronous so a reveal applies layout, renders and becomes visible in one turn. */
+  private applyWebViewLayout(options: NativeLoaderWebViewLayout): void {
     if (!this.savedBodyStyle) {
       const body = document.body;
       this.savedBodyStyle = {
@@ -230,7 +249,7 @@ export class NativeLoaderWeb extends WebPlugin implements NativeLoaderPlugin {
   }
 
   async getState(): Promise<NativeLoaderStateResult> {
-    const ids = [...this.records.entries()].filter(([, record]) => record.element).map(([id]) => id);
+    const ids = this.renderedRecords().map((record) => record.options.id);
     return {
       showing: ids.length > 0,
       ids,
@@ -243,14 +262,26 @@ export class NativeLoaderWeb extends WebPlugin implements NativeLoaderPlugin {
     };
   }
 
-  private async reveal(record: LoaderRecord): Promise<void> {
+  /** Rendered loaders (including ones fading out), oldest presentation first. */
+  private renderedRecords(): LoaderRecord[] {
+    return [...this.records.values()]
+      .filter((record) => record.element)
+      .sort((a, b) => (a.presentedSeq ?? 0) - (b.presentedSeq ?? 0));
+  }
+
+  private restoreLayoutIfIdle(options: NativeLoaderHideOptions): void {
+    // Only rendered loaders keep the layout; a pending one applies its own when it appears.
+    if (this.renderedRecords().length === 0 && options.restoreWebView !== false) {
+      void this.resetWebViewLayout();
+    }
+  }
+
+  private reveal(record: LoaderRecord): void {
     const options = record.options;
     this.ensureRoot();
     if (options.webView) {
-      await this.setWebViewLayout(options.webView);
+      this.applyWebViewLayout(options.webView);
     }
-    // The loader may have been hidden while the WebView layout was applied.
-    if (this.records.get(options.id) !== record) return;
 
     const element = this.render(options);
     element.classList.add('native-loader--entering');
@@ -260,6 +291,8 @@ export class NativeLoaderWeb extends WebPlugin implements NativeLoaderPlugin {
     this.root?.appendChild(element);
     record.element = element;
     record.shownAt = performance.now();
+    this.presentedCounter += 1;
+    record.presentedSeq = this.presentedCounter;
     this.applyInteractionMode();
     this.scheduleAutoHide(record);
     this.announce(options.accessibilityLabel || options.message || 'Loading');
@@ -272,12 +305,13 @@ export class NativeLoaderWeb extends WebPlugin implements NativeLoaderPlugin {
       record.element?.remove();
       this.records.delete(id);
       this.applyInteractionMode();
-      if (this.liveRegion && ![...this.records.values()].some((item) => item.element)) {
+      if (this.liveRegion && this.renderedRecords().length === 0) {
+        // Also drop a pending announcement so nothing is read after the loader is gone.
+        if (this.announceTimer) clearTimeout(this.announceTimer);
+        this.announceTimer = undefined;
         this.liveRegion.textContent = '';
       }
-      if (this.records.size === 0 && options.restoreWebView !== false) {
-        void this.resetWebViewLayout();
-      }
+      this.restoreLayoutIfIdle(options);
     };
 
     if (options.animated === false) {
@@ -316,7 +350,9 @@ export class NativeLoaderWeb extends WebPlugin implements NativeLoaderPlugin {
     const region = this.liveRegion;
     // Clear first so repeating the same label is announced again.
     region.textContent = '';
-    setTimeout(() => {
+    if (this.announceTimer) clearTimeout(this.announceTimer);
+    this.announceTimer = setTimeout(() => {
+      this.announceTimer = undefined;
       region.textContent = label;
     }, 50);
   }
@@ -343,12 +379,17 @@ export class NativeLoaderWeb extends WebPlugin implements NativeLoaderPlugin {
       colors: options.colors?.length ? options.colors : DEFAULT_COLORS,
       interactionMode: options.interactionMode ?? (options.scrimColor ? 'block' : 'passThrough'),
       reducedMotion: options.reducedMotion ?? 'system',
+      showDelay: clampTiming(options.showDelay),
+      minVisibleDuration: clampTiming(options.minVisibleDuration),
     };
   }
 
+  /** Most recently presented loader; the newest pending one only when nothing is rendered. */
   private currentId(): string | undefined {
-    const ids = [...this.records.keys()];
-    return ids[ids.length - 1];
+    const rendered = this.renderedRecords();
+    if (rendered.length > 0) return rendered[rendered.length - 1].options.id;
+    const pending = [...this.records.values()].filter((record) => !record.element);
+    return pending[pending.length - 1]?.options.id;
   }
 
   private ensureRoot(): void {
@@ -379,7 +420,9 @@ export class NativeLoaderWeb extends WebPlugin implements NativeLoaderPlugin {
   private applyInteractionMode(): void {
     if (!this.root) return;
 
-    const visible = [...this.records.values()].filter((record) => record.element && !record.leaveTimer);
+    // Exiting loaders still count until they are removed, so an unrelated
+    // update cannot release blocking before the fade-out ends.
+    const visible = this.renderedRecords();
     const blocks = visible.some((record) => record.options.interactionMode === 'block');
     const loaderOnly = visible.some((record) => record.options.interactionMode === 'loaderOnly');
     this.root.style.pointerEvents = blocks ? 'auto' : 'none';
@@ -395,20 +438,25 @@ export class NativeLoaderWeb extends WebPlugin implements NativeLoaderPlugin {
    */
   private setBackgroundBlocked(blocked: boolean): void {
     if (blocked) {
-      for (const element of Array.from(document.body.children)) {
-        if (element === this.root || this.blockedBackground.has(element)) continue;
-        if (element.tagName === 'SCRIPT' || element.tagName === 'STYLE') continue;
-        const html = element as HTMLElement;
-        this.blockedBackground.set(element, {
-          inert: Boolean(html.inert),
-          ariaBusy: element.getAttribute('aria-busy'),
+      Array.from(document.body.children).forEach((element) => this.blockBackgroundElement(element));
+      if (!this.backgroundObserver && typeof MutationObserver !== 'undefined') {
+        // Portals appended to <body> while blocking must be inert too.
+        this.backgroundObserver = new MutationObserver((mutations) => {
+          for (const mutation of mutations) {
+            mutation.addedNodes.forEach((node) => {
+              if (node instanceof Element && node.parentElement === document.body) {
+                this.blockBackgroundElement(node);
+              }
+            });
+          }
         });
-        html.inert = true;
-        element.setAttribute('aria-busy', 'true');
+        this.backgroundObserver.observe(document.body, { childList: true });
       }
       return;
     }
 
+    this.backgroundObserver?.disconnect();
+    this.backgroundObserver = undefined;
     for (const [element, saved] of this.blockedBackground) {
       (element as HTMLElement).inert = saved.inert;
       if (saved.ariaBusy === null) {
@@ -418,6 +466,18 @@ export class NativeLoaderWeb extends WebPlugin implements NativeLoaderPlugin {
       }
     }
     this.blockedBackground.clear();
+  }
+
+  private blockBackgroundElement(element: Element): void {
+    if (element === this.root || this.blockedBackground.has(element)) return;
+    if (element.tagName === 'SCRIPT' || element.tagName === 'STYLE') return;
+    const html = element as HTMLElement;
+    this.blockedBackground.set(element, {
+      inert: Boolean(html.inert),
+      ariaBusy: element.getAttribute('aria-busy'),
+    });
+    html.inert = true;
+    element.setAttribute('aria-busy', 'true');
   }
 
   private render(options: RequiredOptions): HTMLElement {
@@ -912,7 +972,9 @@ const css = `
     transform: none;
   }
 
-  /* reducedMotion: 'system' (default) swaps spinning/bouncing for a gentle opacity pulse. */
+  /* reducedMotion: 'system' (default) swaps spinning/bouncing for a gentle opacity pulse
+     (indeterminate) or stops completely (determinate). */
+  .native-loader[data-reduced-motion='system'] .native-loader-graphic,
   .native-loader[data-reduced-motion='system'] .native-loader-graphic *,
   .native-loader[data-reduced-motion='system'] .native-loader-graphic::before,
   .native-loader[data-reduced-motion='system'] .native-loader-graphic::after {

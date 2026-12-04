@@ -104,8 +104,11 @@ const { id } = await NativeLoader.show({
   minVisibleDuration: 500, // once visible, stay at least 500ms
 });
 
-await save();
-await NativeLoader.hide({ id }); // resolves immediately; the dismissal may be deferred
+try {
+  await save();
+} finally {
+  await NativeLoader.hide({ id }); // resolves immediately; the dismissal may be deferred
+}
 ```
 
 ## Motion And Accessibility

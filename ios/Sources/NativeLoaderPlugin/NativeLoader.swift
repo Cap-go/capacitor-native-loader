@@ -25,10 +25,13 @@ import Lottie
     private var deferredHides: [String: DispatchWorkItem] = [:]
     /// Removals scheduled after the exit animation.
     private var pendingRemovals: [String: DispatchWorkItem] = [:]
-    private var shownAt: [String: Date] = [:]
+    /// Monotonic presentation time (`DispatchTime.uptimeNanoseconds`), immune to wall-clock changes.
+    private var shownAt: [String: UInt64] = [:]
 
     private struct PendingShow {
         let options: [String: Any]
+        /// WebView captured with the show, so a later call cannot retarget its layout.
+        let webView: UIView?
         let work: DispatchWorkItem
     }
 
@@ -52,25 +55,29 @@ import Lottie
 
             if let pending = self.pendingShows[id] {
                 // Still waiting for `showDelay`: keep the timer, refresh the options.
-                self.pendingShows[id] = PendingShow(options: pending.options.merging(merged) { _, new in new }, work: pending.work)
+                self.pendingShows[id] = PendingShow(
+                    options: pending.options.merging(merged) { _, new in new },
+                    webView: webView ?? pending.webView,
+                    work: pending.work
+                )
                 return id
             }
 
             let isVisible = self.overlayWindow?.items.contains { $0.id == id } ?? false
-            let delay = number(merged["showDelay"]) ?? 0
+            let delay = clampTiming(number(merged["showDelay"]))
             if delay > 0 && !isVisible {
                 let work = DispatchWorkItem { [weak self] in
                     guard let self, let pending = self.pendingShows.removeValue(forKey: id) else { return }
                     self.pendingOrder.removeAll { $0 == id }
-                    self.present(options: pending.options)
+                    self.present(options: pending.options, webView: pending.webView)
                 }
-                self.pendingShows[id] = PendingShow(options: merged, work: work)
+                self.pendingShows[id] = PendingShow(options: merged, webView: self.webView, work: work)
                 self.pendingOrder.append(id)
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay / 1000, execute: work)
                 return id
             }
 
-            self.present(options: merged)
+            self.present(options: merged, webView: self.webView)
             return id
         }
     }
@@ -79,7 +86,11 @@ import Lottie
         onMain {
             guard let id = options["id"] as? String else { return }
             if let pending = self.pendingShows[id] {
-                self.pendingShows[id] = PendingShow(options: pending.options.merging(options) { _, new in new }, work: pending.work)
+                self.pendingShows[id] = PendingShow(
+                    options: pending.options.merging(options) { _, new in new },
+                    webView: pending.webView,
+                    work: pending.work
+                )
                 return
             }
             guard let window = self.overlayWindow else { return }
@@ -105,7 +116,7 @@ import Lottie
             if let id, let pending = self.pendingShows[id] {
                 var options = pending.options
                 options["progress"] = clamped
-                self.pendingShows[id] = PendingShow(options: options, work: pending.work)
+                self.pendingShows[id] = PendingShow(options: options, webView: pending.webView, work: pending.work)
                 return
             }
             guard let window = self.overlayWindow else { return }
@@ -319,12 +330,12 @@ import Lottie
 // MARK: - Show delay, minimum visible time and dismissal
 
 extension NativeLoader {
-    private func present(options: [String: Any]) {
+    private func present(options: [String: Any], webView targetWebView: UIView?) {
         let item = NativeLoaderItem(options: options)
 
         if let webViewOptions = options["webView"] as? [String: Any] {
             shouldRestoreWebViewOnHide = bool(webViewOptions["restoreOnHide"]) ?? true
-            setWebViewLayout(options: webViewOptions, webView: webView)
+            setWebViewLayout(options: webViewOptions, webView: targetWebView)
         }
 
         let window = ensureOverlayWindow()
@@ -338,7 +349,7 @@ extension NativeLoader {
         window.loaderOnlyTouches = nextItems.contains { $0.interactionMode == .loaderOnly }
         window.isHidden = false
         if !wasVisible {
-            shownAt[item.id] = Date()
+            shownAt[item.id] = DispatchTime.now().uptimeNanoseconds
         }
         refreshOverlayView()
         syncTouchRouting(for: window)
@@ -370,8 +381,10 @@ extension NativeLoader {
         timers[targetId]?.invalidate()
         timers[targetId] = nil
 
-        let elapsed = Date().timeIntervalSince(shownAt[targetId] ?? .distantPast) * 1000
-        if item.minVisibleDuration > elapsed {
+        let now = DispatchTime.now().uptimeNanoseconds
+        let shown = shownAt[targetId] ?? now
+        let elapsed = Double(now >= shown ? now - shown : 0) / 1_000_000
+        if item.minVisibleDuration > 0 && item.minVisibleDuration > elapsed {
             let work = DispatchWorkItem { [weak self] in
                 guard let self else { return }
                 self.deferredHides[targetId] = nil
@@ -525,7 +538,7 @@ struct NativeLoaderItem: Identifiable {
         cornerRadius = CGFloat(number(options["cornerRadius"]) ?? 24)
         blurRadius = CGFloat(number(options["blurRadius"]) ?? 0)
         autoHide = number(options["autoHide"])
-        minVisibleDuration = max(0, number(options["minVisibleDuration"]) ?? 0)
+        minVisibleDuration = clampTiming(number(options["minVisibleDuration"]))
         accessibilityLabel = options["accessibilityLabel"] as? String
         asset = LoaderAsset(options: options["asset"] as? [String: Any], fallbackType: style == .image ? .image : .lottie)
     }
@@ -1204,64 +1217,86 @@ struct NativeLottieView: UIViewRepresentable {
     /// Reduced motion `slow`: playback speed multiplier.
     var speedScale: Double = 1
 
-    private var shouldPlay: Bool {
-        asset.autoPlay && !paused
+    /// Latest playback settings. Async (remote) loads read these on completion
+    /// instead of the values captured when the view was created.
+    final class Coordinator {
+        var autoPlay = true
+        var paused = false
+        var speed: Double = 1
+
+        var shouldPlay: Bool {
+            autoPlay && !paused
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
     }
 
     func makeUIView(context: Context) -> LottieAnimationView {
         let view = LottieAnimationView()
         view.backgroundColor = .clear
         view.contentMode = .scaleAspectFit
+        sync(context.coordinator)
         view.loopMode = asset.loop ? .loop : .playOnce
-        view.animationSpeed = CGFloat(asset.speed * speedScale)
-        load(asset: asset, into: view)
+        view.animationSpeed = CGFloat(context.coordinator.speed)
+        load(asset: asset, into: view, coordinator: context.coordinator)
         return view
     }
 
     func updateUIView(_ view: LottieAnimationView, context: Context) {
+        let coordinator = context.coordinator
+        sync(coordinator)
         view.loopMode = asset.loop ? .loop : .playOnce
-        view.animationSpeed = CGFloat(asset.speed * speedScale)
-        if shouldPlay && !view.isAnimationPlaying {
+        view.animationSpeed = CGFloat(coordinator.speed)
+        if coordinator.shouldPlay && !view.isAnimationPlaying {
             view.play()
-        } else if !shouldPlay && view.isAnimationPlaying {
+        } else if !coordinator.shouldPlay && view.isAnimationPlaying {
             view.pause()
-            if paused {
-                view.currentProgress = staticFrameProgress
+            if coordinator.paused {
+                view.currentProgress = Self.staticFrameProgress
             }
         }
     }
 
+    private func sync(_ coordinator: Coordinator) {
+        coordinator.autoPlay = asset.autoPlay
+        coordinator.paused = paused
+        coordinator.speed = asset.speed * speedScale
+    }
+
     /// Middle of the composition: loader animations often start or end on an
     /// empty frame, so the midpoint is the most representative still.
-    private let staticFrameProgress: AnimationProgressTime = 0.5
+    private static let staticFrameProgress: AnimationProgressTime = 0.5
 
-    private func startIfNeeded(_ view: LottieAnimationView) {
-        if shouldPlay {
+    private static func startIfNeeded(_ view: LottieAnimationView, coordinator: Coordinator) {
+        view.animationSpeed = CGFloat(coordinator.speed)
+        if coordinator.shouldPlay {
             view.play()
-        } else if paused {
+        } else if coordinator.paused {
             view.currentProgress = staticFrameProgress
         }
     }
 
-    private func load(asset: LoaderAsset, into view: LottieAnimationView) {
+    private func load(asset: LoaderAsset, into view: LottieAnimationView, coordinator: Coordinator) {
         let source = asset.source
         if source.hasPrefix("data:"), let data = dataFromDataUrl(source) {
             view.animation = lottieAnimation(from: data)
-            startIfNeeded(view)
+            Self.startIfNeeded(view, coordinator: coordinator)
             return
         }
 
         if let data = source.trimmingCharacters(in: .whitespacesAndNewlines).data(using: .utf8),
            source.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("{") {
             view.animation = lottieAnimation(from: data)
-            startIfNeeded(view)
+            Self.startIfNeeded(view, coordinator: coordinator)
             return
         }
 
         if let url = URL(string: source), url.scheme == "http" || url.scheme == "https" {
             LottieAnimation.loadedFrom(url: url, closure: { animation in
                 view.animation = animation
-                startIfNeeded(view)
+                Self.startIfNeeded(view, coordinator: coordinator)
             })
             return
         }
@@ -1275,7 +1310,7 @@ struct NativeLottieView: UIViewRepresentable {
             view.animation = LottieAnimation.named(name)
         }
 
-        startIfNeeded(view)
+        Self.startIfNeeded(view, coordinator: coordinator)
     }
 
     private func lottieAnimation(from data: Data) -> LottieAnimation? {
@@ -1418,6 +1453,11 @@ private func animationTime(_ date: Date, item: NativeLoaderItem, reduceMotion: B
     }
     let speed = reduceMotion && item.reducedMotion == .slow ? max(0.1, item.speed * 0.35) : item.speed
     return date.timeIntervalSinceReferenceDate * speed * (1000 / item.duration)
+}
+
+/// `showDelay` / `minVisibleDuration` are clamped to 0...600000 ms (10 minutes).
+func clampTiming(_ value: Double?) -> Double {
+    return min(600_000, max(0, value ?? 0))
 }
 
 private func defaultDuration(for style: LoaderStyle) -> Double {
