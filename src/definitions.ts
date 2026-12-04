@@ -177,6 +177,9 @@ export interface NativeLoaderWebViewLayout {
 
   /**
    * Animate the layout change where the platform supports it. Defaults to `true`.
+   *
+   * On web the padding change is always applied in one step to avoid
+   * re-running page layout on every animation frame.
    */
   animated?: boolean;
 }
@@ -266,17 +269,56 @@ export interface NativeLoaderShowOptions {
   autoHide?: number;
 
   /**
+   * Wait this many milliseconds before the loader appears. Defaults to `0`.
+   *
+   * If `hide` is called before the delay elapses, the loader never appears,
+   * so quick operations do not flash a loader. Touch blocking, the WebView
+   * layout change and the accessibility announcement also start only once
+   * the loader is visible, and `getState` reports the loader from then on.
+   * A value around `200` works well for most operations.
+   *
+   * @default 0
+   */
+  showDelay?: number;
+
+  /**
+   * Once visible, keep the loader on screen for at least this many
+   * milliseconds. Defaults to `0`.
+   *
+   * A `hide` call that arrives earlier is deferred until the minimum time has
+   * passed, which avoids a loader that blinks in and out. `hide` still
+   * resolves immediately. Pass `animated: false` to `hide` together with a
+   * `0` value here when the loader must disappear at once. A value around
+   * `500` pairs well with `showDelay: 200`.
+   *
+   * @default 0
+   */
+  minVisibleDuration?: number;
+
+  /**
    * Touch handling for the overlay. Defaults to `passThrough` unless `scrimColor` is set.
+   *
+   * `block` also hides the content behind the loader from VoiceOver, TalkBack
+   * and keyboard navigation (web) while the loader is visible.
    */
   interactionMode?: NativeLoaderInteractionMode;
 
   /**
    * Reduced motion behavior. Defaults to `system`.
+   *
+   * - `system`: when the platform reduced-motion setting is on, built-in and
+   *   Lottie loaders stop moving. iOS and web keep a gentle opacity pulse;
+   *   Android, where the setting removes animations, shows a static loader.
+   * - `pause`: always show a static loader.
+   * - `slow`: keep the motion at about a third of the speed when reduced
+   *   motion is on (Android: always).
+   * - `ignore`: animate normally regardless of the setting (web, iOS).
    */
   reducedMotion?: NativeLoaderReducedMotionMode;
 
   /**
-   * Accessibility label announced when the loader appears.
+   * Accessibility label announced when the loader appears and exposed to
+   * VoiceOver / TalkBack / screen readers. Defaults to `message`, then `Loading`.
    */
   accessibilityLabel?: string;
 
