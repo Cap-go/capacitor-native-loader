@@ -286,6 +286,10 @@ extension NativeLoader {
             if webViewLayoutFrame(for: options, target: target) != nil {
                 self.observeWebViewLayout(target)
                 self.activeWebViewLayout = options
+            } else {
+                // An inset-only layout supersedes a previous resize: stop re-applying
+                // the old frame on later fold, unfold or rotation relayouts.
+                self.stopObservingWebViewLayout()
             }
             let applyFrame = {
                 if let frame = webViewLayoutFrame(for: options, target: target) {
@@ -371,6 +375,11 @@ extension NativeLoader {
         }
         webViewLayoutObservers = observers
         observedWebView = target
+    }
+
+    /// Whether a `resize` (or explicit `frame`) WebView layout is being kept applied.
+    var isTrackingWebViewLayout: Bool {
+        activeWebViewLayout != nil
     }
 
     private func stopObservingWebViewLayout() {
