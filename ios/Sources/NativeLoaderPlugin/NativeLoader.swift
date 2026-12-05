@@ -778,11 +778,10 @@ struct LoaderCardView: View {
                     .foregroundStyle(.white)
                     .multilineTextAlignment(.center)
                     .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
                     // Wrap long messages at a readable width instead of stretching
-                    // the card across wide (unfolded / tablet) windows. `fixedSize`
-                    // keeps short messages at their natural width.
-                    .frame(maxWidth: 280)
-                    .fixedSize()
+                    // the card across wide (unfolded / tablet) windows.
+                    .modifier(MaxProposedWidth(maxWidth: 280))
             }
         }
         .padding(18)
@@ -825,6 +824,39 @@ struct LoaderCardView: View {
             RoundedRectangle(cornerRadius: item.cornerRadius, style: .continuous)
                 .stroke(Color.white.opacity(0.08), lineWidth: 1)
         }
+    }
+}
+
+/// Caps the width proposed to its content without making it greedy: short
+/// content keeps its natural width, long content wraps at `maxWidth`, and a
+/// narrower proposal (such as a custom card frame) still wins.
+struct MaxProposedWidth: ViewModifier {
+    let maxWidth: CGFloat
+
+    func body(content: Content) -> some View {
+        MaxProposedWidthLayout(maxWidth: maxWidth) {
+            content
+        }
+    }
+}
+
+private struct MaxProposedWidthLayout: Layout {
+    let maxWidth: CGFloat
+
+    private func capped(_ proposal: ProposedViewSize) -> ProposedViewSize {
+        ProposedViewSize(width: proposal.width.map { min($0, maxWidth) } ?? maxWidth, height: proposal.height)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        subviews.first?.sizeThatFits(capped(proposal)) ?? .zero
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(
+            at: CGPoint(x: bounds.midX, y: bounds.midY),
+            anchor: .center,
+            proposal: ProposedViewSize(width: bounds.width, height: bounds.height)
+        )
     }
 }
 
