@@ -14,9 +14,21 @@ import type {
 } from './definitions.js';
 
 interface LoaderRecord {
-  element: HTMLElement;
+  /** Rendered element. Undefined while the loader waits for `showDelay`. */
+  element?: HTMLElement;
   options: RequiredOptions;
+  /** `autoHide` timer. */
   timer?: ReturnType<typeof setTimeout>;
+  /** `showDelay` timer. */
+  delayTimer?: ReturnType<typeof setTimeout>;
+  /** Deferred hide waiting for `minVisibleDuration`. */
+  hideTimer?: ReturnType<typeof setTimeout>;
+  /** Exit transition timer. */
+  leaveTimer?: ReturnType<typeof setTimeout>;
+  /** `performance.now()` when the loader became visible. */
+  shownAt?: number;
+  /** Presentation order, used by `getState` and implicit `hide`/`setProgress` targets. */
+  presentedSeq?: number;
 }
 
 type RequiredOptions = NativeLoaderShowOptions & {
@@ -28,16 +40,33 @@ type RequiredOptions = NativeLoaderShowOptions & {
   speed: number;
   colors: string[];
   interactionMode: NonNullable<NativeLoaderShowOptions['interactionMode']>;
+  reducedMotion: NonNullable<NativeLoaderShowOptions['reducedMotion']>;
 };
 
 const DEFAULT_COLORS = ['#71f6ff', '#8b5cf6', '#ff4ecd', '#fff7ad'];
+/** Exit is shorter than the 220ms entrance so dismissal feels responsive. */
+const EXIT_DURATION_MS = 160;
+/** `showDelay` / `minVisibleDuration` are clamped to 0..600000 ms (10 minutes). */
+const MAX_TIMING_MS = 600_000;
+
+const clampTiming = (value: number | undefined): number => Math.min(MAX_TIMING_MS, Math.max(0, Number(value) || 0));
+
+interface SavedBackgroundState {
+  inert: boolean;
+  ariaBusy: string | null;
+}
 
 export class NativeLoaderWeb extends WebPlugin implements NativeLoaderPlugin {
   private root?: HTMLElement;
+  private liveRegion?: HTMLElement;
   private styleElement?: HTMLStyleElement;
   private defaults: NativeLoaderShowOptions = {};
   private records = new Map<string, LoaderRecord>();
   private savedBodyStyle?: Partial<CSSStyleDeclaration>;
+  private blockedBackground = new Map<Element, SavedBackgroundState>();
+  private backgroundObserver?: MutationObserver;
+  private announceTimer?: ReturnType<typeof setTimeout>;
+  private presentedCounter = 0;
 
   async configure(options: NativeLoaderConfigureOptions): Promise<void> {
     this.defaults = {
@@ -47,38 +76,39 @@ export class NativeLoaderWeb extends WebPlugin implements NativeLoaderPlugin {
   }
 
   async show(options: NativeLoaderShowOptions = {}): Promise<NativeLoaderShowResult> {
-    const merged = this.normalizeOptions({
-      ...this.defaults,
-      ...options,
-    });
+    const raw = { ...this.defaults, ...options };
+    const merged = this.normalizeOptions(raw);
 
     const existing = this.records.get(merged.id);
+    if (existing && !existing.element) {
+      // Still waiting for `showDelay`: keep the timer and merge only the fields
+      // supplied now, so normalization defaults do not override earlier ones.
+      existing.options = this.normalizeOptions({ ...existing.options, ...raw, id: merged.id });
+      return { id: merged.id };
+    }
     if (existing) {
+      // Showing again retargets a loader that is waiting to hide or fading out
+      // instead of letting the pending removal swallow the new request.
+      this.cancelPendingHide(existing);
       await this.update({ ...merged, id: merged.id });
       return { id: merged.id };
     }
 
-    this.ensureRoot();
-    if (merged.webView) {
-      await this.setWebViewLayout(merged.webView);
-    }
-
-    const element = this.render(merged);
-    this.root?.appendChild(element);
-
-    const record: LoaderRecord = {
-      element,
-      options: merged,
-    };
+    const record: LoaderRecord = { options: merged };
     this.records.set(merged.id, record);
-    this.applyInteractionMode();
 
-    if (merged.autoHide && merged.autoHide > 0) {
-      record.timer = setTimeout(() => {
-        void this.hide({ id: merged.id });
-      }, merged.autoHide);
+    const delay = merged.showDelay ?? 0;
+    if (delay > 0) {
+      record.delayTimer = setTimeout(() => {
+        record.delayTimer = undefined;
+        if (this.records.get(merged.id) === record) {
+          this.reveal(record);
+        }
+      }, delay);
+      return { id: merged.id };
     }
 
+    this.reveal(record);
     return { id: merged.id };
   }
 
@@ -89,26 +119,28 @@ export class NativeLoaderWeb extends WebPlugin implements NativeLoaderPlugin {
       return;
     }
 
-    if (existing.timer) {
-      clearTimeout(existing.timer);
-    }
-
     const merged = this.normalizeOptions({
       ...existing.options,
       ...options,
       id: options.id,
     });
-    const next = this.render(merged);
-    existing.element.replaceWith(next);
-    existing.element = next;
     existing.options = merged;
 
-    if (merged.autoHide && merged.autoHide > 0) {
-      existing.timer = setTimeout(() => {
-        void this.hide({ id: merged.id });
-      }, merged.autoHide);
+    // Still waiting for `showDelay`: the new options are used when it appears.
+    if (!existing.element) return;
+
+    if (existing.timer) {
+      clearTimeout(existing.timer);
+      existing.timer = undefined;
     }
 
+    const next = this.render(merged);
+    if (existing.leaveTimer) {
+      next.classList.add('native-loader--leaving');
+    }
+    existing.element.replaceWith(next);
+    existing.element = next;
+    this.scheduleAutoHide(existing);
     this.applyInteractionMode();
   }
 
@@ -119,10 +151,20 @@ export class NativeLoaderWeb extends WebPlugin implements NativeLoaderPlugin {
     const record = this.records.get(id);
     if (!record) return;
 
+    const progress = Math.max(0, Math.min(1, options.progress));
+    const graphic = record.element?.querySelector<HTMLElement>('.native-loader--determinate');
+    if (graphic && record.options.progress !== undefined) {
+      // Patch the existing determinate loader in place so the bar can
+      // transition smoothly instead of being re-rendered on every tick.
+      record.options = { ...record.options, progress };
+      this.applyProgress(graphic, record.element?.querySelector('[role="progressbar"]') ?? undefined, progress);
+      return;
+    }
+
     await this.update({
       ...record.options,
       id,
-      progress: Math.max(0, Math.min(1, options.progress)),
+      progress,
     });
   }
 
@@ -135,24 +177,32 @@ export class NativeLoaderWeb extends WebPlugin implements NativeLoaderPlugin {
 
     if (record.timer) {
       clearTimeout(record.timer);
+      record.timer = undefined;
     }
 
-    const remove = () => {
-      record.element.remove();
+    // Never became visible: drop it without any flash.
+    if (!record.element) {
+      if (record.delayTimer) clearTimeout(record.delayTimer);
       this.records.delete(id);
-      this.applyInteractionMode();
-      if (this.records.size === 0 && options.restoreWebView !== false) {
-        void this.resetWebViewLayout({ animated: options.animated });
-      }
-    };
-
-    if (options.animated === false) {
-      remove();
+      this.restoreLayoutIfIdle(options);
       return;
     }
 
-    record.element.classList.add('native-loader--leaving');
-    window.setTimeout(remove, 180);
+    if (record.leaveTimer || record.hideTimer) return;
+
+    const minVisible = record.options.minVisibleDuration ?? 0;
+    const elapsed = performance.now() - (record.shownAt ?? 0);
+    if (minVisible > 0 && elapsed < minVisible) {
+      record.hideTimer = setTimeout(() => {
+        record.hideTimer = undefined;
+        if (this.records.get(id) === record) {
+          this.dismiss(id, record, options);
+        }
+      }, minVisible - elapsed);
+      return;
+    }
+
+    this.dismiss(id, record, options);
   }
 
   async hideAll(options: NativeLoaderHideOptions = {}): Promise<void> {
@@ -160,6 +210,11 @@ export class NativeLoaderWeb extends WebPlugin implements NativeLoaderPlugin {
   }
 
   async setWebViewLayout(options: NativeLoaderWebViewLayout): Promise<void> {
+    this.applyWebViewLayout(options);
+  }
+
+  /** Synchronous so a reveal applies layout, renders and becomes visible in one turn. */
+  private applyWebViewLayout(options: NativeLoaderWebViewLayout): void {
     if (!this.savedBodyStyle) {
       const body = document.body;
       this.savedBodyStyle = {
@@ -167,42 +222,37 @@ export class NativeLoaderWeb extends WebPlugin implements NativeLoaderPlugin {
         paddingRight: body.style.paddingRight,
         paddingBottom: body.style.paddingBottom,
         paddingLeft: body.style.paddingLeft,
-        transition: body.style.transition,
       };
     }
 
     if ((options.mode ?? 'none') === 'none') return;
 
+    // Padding is applied in one step on purpose: transitioning padding would
+    // re-run page layout on every frame (layout shift / jank on long pages).
     const body = document.body;
     const insets = options.insets ?? {};
-    if (options.animated !== false) {
-      body.style.transition = 'padding 180ms ease-out';
-    }
     body.style.paddingTop = `${insets.top ?? 0}px`;
     body.style.paddingRight = `${insets.right ?? 0}px`;
     body.style.paddingBottom = `${insets.bottom ?? 0}px`;
     body.style.paddingLeft = `${insets.left ?? 0}px`;
   }
 
-  async resetWebViewLayout(options: { animated?: boolean } = {}): Promise<void> {
+  async resetWebViewLayout(): Promise<void> {
     if (!this.savedBodyStyle) return;
 
     const body = document.body;
-    if (options.animated !== false) {
-      body.style.transition = 'padding 180ms ease-out';
-    }
     body.style.paddingTop = this.savedBodyStyle.paddingTop ?? '';
     body.style.paddingRight = this.savedBodyStyle.paddingRight ?? '';
     body.style.paddingBottom = this.savedBodyStyle.paddingBottom ?? '';
     body.style.paddingLeft = this.savedBodyStyle.paddingLeft ?? '';
-    body.style.transition = this.savedBodyStyle.transition ?? '';
     this.savedBodyStyle = undefined;
   }
 
   async getState(): Promise<NativeLoaderStateResult> {
+    const ids = this.renderedRecords().map((record) => record.options.id);
     return {
-      showing: this.records.size > 0,
-      ids: [...this.records.keys()],
+      showing: ids.length > 0,
+      ids,
     };
   }
 
@@ -210,6 +260,111 @@ export class NativeLoaderWeb extends WebPlugin implements NativeLoaderPlugin {
     return {
       version: 'web',
     };
+  }
+
+  /** Rendered loaders (including ones fading out), oldest presentation first. */
+  private renderedRecords(): LoaderRecord[] {
+    return [...this.records.values()]
+      .filter((record) => record.element)
+      .sort((a, b) => (a.presentedSeq ?? 0) - (b.presentedSeq ?? 0));
+  }
+
+  private restoreLayoutIfIdle(options: NativeLoaderHideOptions): void {
+    // Only rendered loaders keep the layout; a pending one applies its own when it appears.
+    if (this.renderedRecords().length === 0 && options.restoreWebView !== false) {
+      void this.resetWebViewLayout();
+    }
+  }
+
+  private reveal(record: LoaderRecord): void {
+    const options = record.options;
+    this.ensureRoot();
+    if (options.webView) {
+      this.applyWebViewLayout(options.webView);
+    }
+
+    const element = this.render(options);
+    element.classList.add('native-loader--entering');
+    element.addEventListener('animationend', (event) => {
+      if (event.target === element) element.classList.remove('native-loader--entering');
+    });
+    this.root?.appendChild(element);
+    record.element = element;
+    record.shownAt = performance.now();
+    this.presentedCounter += 1;
+    record.presentedSeq = this.presentedCounter;
+    this.applyInteractionMode();
+    this.scheduleAutoHide(record);
+    this.announce(options.accessibilityLabel || options.message || 'Loading');
+  }
+
+  private dismiss(id: string, record: LoaderRecord, options: NativeLoaderHideOptions): void {
+    const remove = () => {
+      record.leaveTimer = undefined;
+      if (this.records.get(id) !== record) return;
+      record.element?.remove();
+      this.records.delete(id);
+      this.applyInteractionMode();
+      if (this.liveRegion && this.renderedRecords().length === 0) {
+        // Also drop a pending announcement so nothing is read after the loader is gone.
+        if (this.announceTimer) clearTimeout(this.announceTimer);
+        this.announceTimer = undefined;
+        this.liveRegion.textContent = '';
+      }
+      this.restoreLayoutIfIdle(options);
+    };
+
+    if (options.animated === false) {
+      remove();
+      return;
+    }
+
+    record.element?.classList.remove('native-loader--entering');
+    record.element?.classList.add('native-loader--leaving');
+    record.leaveTimer = setTimeout(remove, EXIT_DURATION_MS);
+  }
+
+  private cancelPendingHide(record: LoaderRecord): void {
+    if (record.hideTimer) {
+      clearTimeout(record.hideTimer);
+      record.hideTimer = undefined;
+    }
+    if (record.leaveTimer) {
+      clearTimeout(record.leaveTimer);
+      record.leaveTimer = undefined;
+      record.element?.classList.remove('native-loader--leaving');
+    }
+  }
+
+  private scheduleAutoHide(record: LoaderRecord): void {
+    const { autoHide, id } = record.options;
+    if (autoHide && autoHide > 0) {
+      record.timer = setTimeout(() => {
+        void this.hide({ id });
+      }, autoHide);
+    }
+  }
+
+  private announce(label: string): void {
+    if (!this.liveRegion) return;
+    const region = this.liveRegion;
+    // Clear first so repeating the same label is announced again.
+    region.textContent = '';
+    if (this.announceTimer) clearTimeout(this.announceTimer);
+    this.announceTimer = setTimeout(() => {
+      this.announceTimer = undefined;
+      region.textContent = label;
+    }, 50);
+  }
+
+  private applyProgress(graphic: HTMLElement, progressbar: HTMLElement | undefined, progress: number): void {
+    graphic.style.setProperty('--loader-progress', `${progress * 360}deg`);
+    graphic.style.setProperty('--loader-progress-ratio', String(progress));
+    if (progressbar) {
+      progressbar.setAttribute('aria-valuemin', '0');
+      progressbar.setAttribute('aria-valuemax', '100');
+      progressbar.setAttribute('aria-valuenow', String(Math.round(progress * 100)));
+    }
   }
 
   private normalizeOptions(options: NativeLoaderShowOptions): RequiredOptions {
@@ -223,12 +378,18 @@ export class NativeLoaderWeb extends WebPlugin implements NativeLoaderPlugin {
       speed: options.speed ?? 1,
       colors: options.colors?.length ? options.colors : DEFAULT_COLORS,
       interactionMode: options.interactionMode ?? (options.scrimColor ? 'block' : 'passThrough'),
+      reducedMotion: options.reducedMotion ?? 'system',
+      showDelay: clampTiming(options.showDelay),
+      minVisibleDuration: clampTiming(options.minVisibleDuration),
     };
   }
 
+  /** Most recently presented loader; the newest pending one only when nothing is rendered. */
   private currentId(): string | undefined {
-    const ids = [...this.records.keys()];
-    return ids[ids.length - 1];
+    const rendered = this.renderedRecords();
+    if (rendered.length > 0) return rendered[rendered.length - 1].options.id;
+    const pending = [...this.records.values()].filter((record) => !record.element);
+    return pending[pending.length - 1]?.options.id;
   }
 
   private ensureRoot(): void {
@@ -243,21 +404,87 @@ export class NativeLoaderWeb extends WebPlugin implements NativeLoaderPlugin {
       this.root.className = 'native-loader-root';
       document.body.appendChild(this.root);
     }
+
+    if (!this.liveRegion) {
+      // A persistent live region is announced reliably; a freshly inserted
+      // `role="status"` element is often skipped by screen readers.
+      this.liveRegion = document.createElement('div');
+      this.liveRegion.className = 'native-loader-live';
+      this.liveRegion.setAttribute('role', 'status');
+      this.liveRegion.setAttribute('aria-live', 'polite');
+      this.liveRegion.setAttribute('aria-atomic', 'true');
+      this.root?.appendChild(this.liveRegion);
+    }
   }
 
   private applyInteractionMode(): void {
     if (!this.root) return;
 
-    const blocks = [...this.records.values()].some((record) => record.options.interactionMode === 'block');
-    const loaderOnly = [...this.records.values()].some((record) => record.options.interactionMode === 'loaderOnly');
+    // Exiting loaders still count until they are removed, so an unrelated
+    // update cannot release blocking before the fade-out ends.
+    const visible = this.renderedRecords();
+    const blocks = visible.some((record) => record.options.interactionMode === 'block');
+    const loaderOnly = visible.some((record) => record.options.interactionMode === 'loaderOnly');
     this.root.style.pointerEvents = blocks ? 'auto' : 'none';
+    this.root.dataset.blocking = blocks ? 'true' : 'false';
     this.root.dataset.loaderOnly = loaderOnly ? 'true' : 'false';
+    this.setBackgroundBlocked(blocks);
+  }
+
+  /**
+   * Blocking pointer events alone still lets keyboard and screen reader users
+   * reach the page behind the overlay. Make the rest of the page inert and
+   * busy while a blocking loader is visible, then restore previous values.
+   */
+  private setBackgroundBlocked(blocked: boolean): void {
+    if (blocked) {
+      Array.from(document.body.children).forEach((element) => this.blockBackgroundElement(element));
+      if (!this.backgroundObserver && typeof MutationObserver !== 'undefined') {
+        // Portals appended to <body> while blocking must be inert too.
+        this.backgroundObserver = new MutationObserver((mutations) => {
+          for (const mutation of mutations) {
+            mutation.addedNodes.forEach((node) => {
+              if (node instanceof Element && node.parentElement === document.body) {
+                this.blockBackgroundElement(node);
+              }
+            });
+          }
+        });
+        this.backgroundObserver.observe(document.body, { childList: true });
+      }
+      return;
+    }
+
+    this.backgroundObserver?.disconnect();
+    this.backgroundObserver = undefined;
+    for (const [element, saved] of this.blockedBackground) {
+      (element as HTMLElement).inert = saved.inert;
+      if (saved.ariaBusy === null) {
+        element.removeAttribute('aria-busy');
+      } else {
+        element.setAttribute('aria-busy', saved.ariaBusy);
+      }
+    }
+    this.blockedBackground.clear();
+  }
+
+  private blockBackgroundElement(element: Element): void {
+    if (element === this.root || this.blockedBackground.has(element)) return;
+    if (element.tagName === 'SCRIPT' || element.tagName === 'STYLE') return;
+    const html = element as HTMLElement;
+    this.blockedBackground.set(element, {
+      inert: Boolean(html.inert),
+      ariaBusy: element.getAttribute('aria-busy'),
+    });
+    html.inert = true;
+    element.setAttribute('aria-busy', 'true');
   }
 
   private render(options: RequiredOptions): HTMLElement {
     const wrapper = document.createElement('div');
     wrapper.className = `native-loader native-loader-${options.placement} native-loader-style-wrapper-${options.style}`;
     wrapper.dataset.id = options.id;
+    wrapper.dataset.reducedMotion = options.reducedMotion;
     wrapper.style.setProperty('--loader-size', `${options.size}px`);
     wrapper.style.setProperty('--loader-thickness', `${options.thickness}px`);
     wrapper.style.setProperty('--loader-speed', `${1 / Math.max(0.1, options.speed)}`);
@@ -284,9 +511,7 @@ export class NativeLoaderWeb extends WebPlugin implements NativeLoaderPlugin {
 
     if (options.style === 'chrome' || options.style === 'siri-v2') {
       const edgeLoader = this.renderGraphic(options);
-      edgeLoader.setAttribute('role', 'status');
-      edgeLoader.setAttribute('aria-live', 'polite');
-      edgeLoader.setAttribute('aria-label', options.accessibilityLabel ?? options.message ?? 'Loading');
+      this.applyAccessibility(edgeLoader, options);
       wrapper.appendChild(edgeLoader);
 
       if (options.style === 'siri-v2' && options.message) {
@@ -300,11 +525,11 @@ export class NativeLoaderWeb extends WebPlugin implements NativeLoaderPlugin {
 
     const card = document.createElement('div');
     card.className = 'native-loader-card';
-    card.setAttribute('role', 'status');
-    card.setAttribute('aria-live', 'polite');
-    card.setAttribute('aria-label', options.accessibilityLabel ?? options.message ?? 'Loading');
+    this.applyAccessibility(card, options);
 
-    card.appendChild(this.renderGraphic(options));
+    const graphic = this.renderGraphic(options);
+    graphic.setAttribute('aria-hidden', 'true');
+    card.appendChild(graphic);
 
     if (options.message) {
       const message = document.createElement('div');
@@ -315,6 +540,20 @@ export class NativeLoaderWeb extends WebPlugin implements NativeLoaderPlugin {
 
     wrapper.appendChild(card);
     return wrapper;
+  }
+
+  /**
+   * Expose the loader as an (in)determinate progress bar. The spoken
+   * announcement goes through the persistent live region instead.
+   */
+  private applyAccessibility(element: HTMLElement, options: RequiredOptions): void {
+    element.setAttribute('role', 'progressbar');
+    element.setAttribute('aria-label', options.accessibilityLabel || options.message || 'Loading');
+    if (options.progress !== undefined) {
+      element.setAttribute('aria-valuemin', '0');
+      element.setAttribute('aria-valuemax', '100');
+      element.setAttribute('aria-valuenow', String(Math.round(Math.max(0, Math.min(1, options.progress)) * 100)));
+    }
   }
 
   private renderGraphic(options: RequiredOptions): HTMLElement {
@@ -358,25 +597,65 @@ const css = `
   position: fixed;
   inset: 0;
   z-index: 2147483646;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* While blocking, swallow scroll/zoom gestures so the page behind cannot pan. */
+.native-loader-root[data-blocking='true'] {
+  touch-action: none;
+  overscroll-behavior: contain;
+}
+
+.native-loader-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
 }
 
 .native-loader {
   position: absolute;
   inset: 0;
   display: flex;
-  padding: max(env(safe-area-inset-top), 16px) 16px max(env(safe-area-inset-bottom), 16px);
+  padding: max(env(safe-area-inset-top), 16px) max(env(safe-area-inset-right), 16px) max(env(safe-area-inset-bottom), 16px)
+    max(env(safe-area-inset-left), 16px);
   background: var(--loader-scrim, transparent);
   opacity: 1;
-  transition: opacity 180ms ease-out, transform 180ms ease-out;
+  transition: opacity 160ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .native-loader-root[data-loader-only='true'] .native-loader-card {
   pointer-events: auto;
 }
 
+/* Enter: fade the overlay (incl. scrim), scale only the card so the scrim never shows its edges. */
+.native-loader--entering {
+  animation: native-loader-fade-in 220ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+.native-loader--entering .native-loader-card {
+  animation: native-loader-card-in 220ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+.native-loader-card {
+  transition: transform 160ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
 .native-loader--leaving {
   opacity: 0;
-  transform: scale(0.98);
+}
+
+.native-loader--leaving .native-loader-card {
+  transform: scale(0.96);
 }
 
 .native-loader-center,
@@ -440,6 +719,7 @@ const css = `
   color: white;
   background: var(--loader-bg, rgba(10, 12, 18, 0.68));
   box-shadow: 0 16px 50px rgba(0, 0, 0, 0.22);
+  -webkit-backdrop-filter: blur(20px) saturate(130%);
   backdrop-filter: blur(20px) saturate(130%);
 }
 
@@ -511,6 +791,7 @@ const css = `
   animation: none;
   transform: scaleX(var(--loader-progress-ratio, 0));
   transform-origin: left center;
+  transition: transform 200ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 @property --native-loader-siri-v2-angle {
@@ -673,13 +954,57 @@ const css = `
   opacity: 0.85;
 }
 
+/* reducedMotion: 'pause' always shows a static loader. */
+.native-loader[data-reduced-motion='pause'] .native-loader-graphic,
+.native-loader[data-reduced-motion='pause'] .native-loader-graphic *,
+.native-loader[data-reduced-motion='pause'] .native-loader-graphic::before,
+.native-loader[data-reduced-motion='pause'] .native-loader-graphic::after {
+  animation: none !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .native-loader-graphic,
-  .native-loader-graphic *,
-  .native-loader-graphic::before,
-  .native-loader-graphic::after {
+  /* Overlay enter/exit become a short cross-fade without scaling. */
+  .native-loader--entering .native-loader-card {
+    animation: none;
+  }
+
+  .native-loader--leaving .native-loader-card {
+    transform: none;
+  }
+
+  /* reducedMotion: 'system' (default) swaps spinning/bouncing for a gentle opacity pulse
+     (indeterminate) or stops completely (determinate). */
+  .native-loader[data-reduced-motion='system'] .native-loader-graphic,
+  .native-loader[data-reduced-motion='system'] .native-loader-graphic *,
+  .native-loader[data-reduced-motion='system'] .native-loader-graphic::before,
+  .native-loader[data-reduced-motion='system'] .native-loader-graphic::after {
+    animation: none !important;
+  }
+
+  .native-loader[data-reduced-motion='system'] .native-loader-graphic:not(.native-loader--determinate) {
+    animation: native-loader-reduced-pulse 1600ms ease-in-out infinite !important;
+  }
+
+  /* reducedMotion: 'slow' keeps the motion but slows it down. */
+  .native-loader[data-reduced-motion='slow'] .native-loader-graphic,
+  .native-loader[data-reduced-motion='slow'] .native-loader-graphic *,
+  .native-loader[data-reduced-motion='slow'] .native-loader-graphic::before,
+  .native-loader[data-reduced-motion='slow'] .native-loader-graphic::after {
     animation-duration: 3000ms !important;
   }
+}
+
+@keyframes native-loader-fade-in {
+  from { opacity: 0; }
+}
+
+@keyframes native-loader-card-in {
+  from { transform: scale(0.96); }
+}
+
+@keyframes native-loader-reduced-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
 }
 
 @keyframes native-loader-spin {

@@ -19,6 +19,7 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Build
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Base64
 import android.view.Gravity
@@ -27,6 +28,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.animation.LinearInterpolator
+import android.view.animation.PathInterpolator
 import android.webkit.WebView
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -57,6 +59,17 @@ object NativeLoader {
     private var webViewSnapshot: WebViewSnapshot? = null
     private var restoreWebViewOnHide = true
 
+    /** Loaders waiting for `showDelay`, in call order. */
+    private val pendingShows = linkedMapOf<String, PendingShow>()
+
+    /** Hides deferred until `minVisibleDuration` has passed. */
+    private val deferredHides = mutableMapOf<String, Runnable>()
+    private val shownAt = mutableMapOf<String, Long>()
+
+    private class PendingShow(var activity: Activity, val options: MutableMap<String, Any?>, var webView: View?) {
+        var runnable: Runnable? = null
+    }
+
     @JvmStatic
     fun getPluginVersion(): String = VERSION
 
@@ -82,27 +95,64 @@ object NativeLoader {
         }
 
         val merged = defaults.toMutableMap().apply { putAll(options) }
-        val item = LoaderItem(merged)
+        val id = merged["id"] as? String ?: "loader-${UUID.randomUUID()}"
+        merged["id"] = id
         this.webView = webView ?: this.webView
 
-        (merged["webView"] as? Map<*, *>)?.let {
+        pendingShows[id]?.let { pending ->
+            // Still waiting for `showDelay`: keep the timer, refresh the options.
+            pending.options.putAll(merged)
+            pending.activity = activity
+            if (webView != null) pending.webView = webView
+            return id
+        }
+
+        val isVisible = overlay?.items?.containsKey(id) == true
+        val delay = clampTiming(number(merged["showDelay"]))
+        if (delay > 0 && !isVisible) {
+            // Keep the WebView with the pending show so a later call cannot retarget its layout.
+            val pending = PendingShow(activity, merged, this.webView)
+            val runnable = Runnable {
+                pendingShows.remove(id)?.let { present(it.activity, it.options, it.webView) }
+            }
+            pending.runnable = runnable
+            pendingShows[id] = pending
+            mainHandler.postDelayed(runnable, delay.toLong())
+            return id
+        }
+
+        present(activity, merged, this.webView)
+        return id
+    }
+
+    private fun present(activity: Activity, options: Map<String, Any?>, targetWebView: View?) {
+        val item = LoaderItem(options)
+
+        (options["webView"] as? Map<*, *>)?.let {
             restoreWebViewOnHide = bool(it["restoreOnHide"]) ?: true
-            setWebViewLayout(it.toStringMap(), this.webView)
+            setWebViewLayout(it.toStringMap(), targetWebView)
         }
 
         val targetOverlay = ensureOverlay(activity)
-        targetOverlay.show(item)
+        // Showing again retargets a loader that is waiting for `minVisibleDuration` to hide.
+        deferredHides.remove(item.id)?.let { mainHandler.removeCallbacks(it) }
+        val wasVisible = targetOverlay.items.containsKey(item.id)
+        targetOverlay.show(item, animateIn = !wasVisible)
         scheduleAutoHide(item)
-        item.accessibilityLabel?.takeIf { it.isNotBlank() }?.let {
-            targetOverlay.root.announceForAccessibility(it)
+        if (!wasVisible) {
+            shownAt[item.id] = SystemClock.uptimeMillis()
+            targetOverlay.root.announceForAccessibility(item.spokenLabel)
         }
-        return item.id
     }
 
     @JvmStatic
     fun update(options: Map<String, Any?>) {
         runOnMain {
             val id = options["id"] as? String ?: return@runOnMain
+            pendingShows[id]?.let { pending ->
+                pending.options.putAll(options)
+                return@runOnMain
+            }
             val current = overlay?.items?.get(id) ?: return@runOnMain
             val merged = current.rawOptions.toMutableMap().apply { putAll(options) }
             val item = LoaderItem(merged)
@@ -115,6 +165,12 @@ object NativeLoader {
     @JvmOverloads
     fun setProgress(id: String? = null, progress: Double) {
         runOnMain {
+            if (id != null) {
+                pendingShows[id]?.let { pending ->
+                    pending.options["progress"] = progress.coerceIn(0.0, 1.0)
+                    return@runOnMain
+                }
+            }
             val overlay = overlay ?: return@runOnMain
             val targetId = id ?: overlay.items.keys.lastOrNull() ?: return@runOnMain
             val current = overlay.items[targetId] ?: return@runOnMain
@@ -128,14 +184,8 @@ object NativeLoader {
     @JvmOverloads
     fun hide(id: String? = null, animated: Boolean = true, restoreWebView: Boolean = true) {
         runOnMain {
-            val overlay = overlay ?: return@runOnMain
-            val targetId = id ?: overlay.items.keys.lastOrNull() ?: return@runOnMain
-            timers.remove(targetId)?.let { mainHandler.removeCallbacks(it) }
-            overlay.hide(targetId, animated) {
-                if (overlay.items.isEmpty() && restoreWebView && restoreWebViewOnHide) {
-                    resetWebViewLayout(animated)
-                }
-            }
+            val targetId = id ?: overlay?.items?.keys?.lastOrNull() ?: pendingShows.keys.lastOrNull() ?: return@runOnMain
+            hideItem(targetId, animated, restoreWebView)
         }
     }
 
@@ -143,14 +193,51 @@ object NativeLoader {
     @JvmOverloads
     fun hideAll(animated: Boolean = true, restoreWebView: Boolean = true) {
         runOnMain {
-            timers.values.forEach { mainHandler.removeCallbacks(it) }
-            timers.clear()
-            overlay?.hideAll(animated) {
-                if (restoreWebView && restoreWebViewOnHide) {
-                    resetWebViewLayout(animated)
-                }
+            pendingShows.keys.toList().forEach { cancelPendingShow(it) }
+            overlay?.items?.keys?.toList()?.forEach { hideItem(it, animated, restoreWebView) }
+        }
+    }
+
+    private fun hideItem(targetId: String, animated: Boolean, restoreWebView: Boolean) {
+        if (pendingShows.containsKey(targetId)) {
+            // Hidden before `showDelay` elapsed: it never appears.
+            cancelPendingShow(targetId)
+            return
+        }
+        val overlay = overlay ?: return
+        val item = overlay.items[targetId] ?: return
+        // Already waiting for `minVisibleDuration`.
+        if (deferredHides.containsKey(targetId)) return
+
+        timers.remove(targetId)?.let { mainHandler.removeCallbacks(it) }
+
+        val elapsed = SystemClock.uptimeMillis() - (shownAt[targetId] ?: 0L)
+        val remaining = item.minVisibleDuration.toLong() - elapsed
+        if (remaining > 0) {
+            val runnable = Runnable {
+                deferredHides.remove(targetId)
+                dismiss(targetId, animated, restoreWebView)
+            }
+            deferredHides[targetId] = runnable
+            mainHandler.postDelayed(runnable, remaining)
+            return
+        }
+
+        dismiss(targetId, animated, restoreWebView)
+    }
+
+    private fun dismiss(targetId: String, animated: Boolean, restoreWebView: Boolean) {
+        val overlay = overlay ?: return
+        shownAt.remove(targetId)
+        overlay.hide(targetId, animated) {
+            if (overlay.items.isEmpty() && restoreWebView && restoreWebViewOnHide) {
+                resetWebViewLayout(animated)
             }
         }
+    }
+
+    private fun cancelPendingShow(id: String) {
+        pendingShows.remove(id)?.runnable?.let { mainHandler.removeCallbacks(it) }
     }
 
     @JvmStatic
@@ -264,22 +351,45 @@ class NativeLoaderOverlay(private val activity: Activity) {
     val items = linkedMapOf<String, LoaderItem>()
     private val views = mutableMapOf<String, View>()
 
+    /** Floating cards, scaled on enter/exit while the full-screen container (and scrim) only fades. */
+    private val cards = mutableMapOf<String, View>()
+
+    /** Views still running their exit animation, so a re-show can detach them at once. */
+    private val exitingViews = mutableMapOf<String, List<View>>()
+    private var savedContentA11yImportance: Int? = null
+
     init {
         root.layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
         (activity.window.decorView as? ViewGroup)?.addView(root)
     }
 
-    fun show(item: LoaderItem) {
+    fun show(item: LoaderItem, animateIn: Boolean = false) {
+        // Showing an id again during its exit: drop the fading copy (and its scrim) now.
+        // `withEndAction` does not run on cancel, so the view is removed explicitly.
+        exitingViews.remove(item.id)?.let { exiting ->
+            exiting.forEach { it.animate().cancel() }
+            root.removeView(exiting.first())
+        }
         hide(item.id, animated = false)
         items[item.id] = item
         val view = buildItemView(item)
         views[item.id] = view
         root.addView(view)
         updateTouchMode()
+        if (animateIn) {
+            view.alpha = 0f
+            view.animate().alpha(1f).setDuration(ENTER_DURATION_MS).setInterpolator(enterInterpolator()).start()
+            cards[item.id]?.let { card ->
+                card.scaleX = 0.96f
+                card.scaleY = 0.96f
+                card.animate().scaleX(1f).scaleY(1f).setDuration(ENTER_DURATION_MS).setInterpolator(enterInterpolator()).start()
+            }
+        }
     }
 
     fun hide(id: String, animated: Boolean, after: () -> Unit = {}) {
         val view = views[id]
+        val card = cards.remove(id)
         items.remove(id)
         views.remove(id)
         if (view == null) {
@@ -289,14 +399,19 @@ class NativeLoaderOverlay(private val activity: Activity) {
         }
 
         val remove = {
+            exitingViews.remove(id)
             root.removeView(view)
             updateTouchMode()
             after()
         }
 
         if (animated) {
-            view.animate().alpha(0f).scaleX(0.98f).scaleY(0.98f).setDuration(180).withEndAction { remove() }.start()
+            exitingViews[id] = listOfNotNull(view, card)
+            // Exit is shorter than the entrance; only the card scales so the scrim never shows its edges.
+            card?.animate()?.scaleX(0.96f)?.scaleY(0.96f)?.setDuration(EXIT_DURATION_MS)?.setInterpolator(enterInterpolator())?.start()
+            view.animate().alpha(0f).setDuration(EXIT_DURATION_MS).setInterpolator(enterInterpolator()).withEndAction { remove() }.start()
         } else {
+            view.animate().cancel()
             remove()
         }
     }
@@ -317,16 +432,51 @@ class NativeLoaderOverlay(private val activity: Activity) {
     }
 
     fun destroy() {
+        setContentHiddenFromAccessibility(false)
+        exitingViews.values.flatten().forEach { it.animate().cancel() }
+        exitingViews.clear()
         root.removeAllViews()
         (root.parent as? ViewGroup)?.removeView(root)
         items.clear()
         views.clear()
+        cards.clear()
     }
 
     private fun updateTouchMode() {
         root.blocksTouches = items.values.any { it.interactionMode == "block" }
         root.loaderOnlyTouches = items.values.any { it.interactionMode == "loaderOnly" }
         root.hitViews = views.values.flatMap { collectHitViews(it) }
+        setContentHiddenFromAccessibility(root.blocksTouches)
+    }
+
+    /**
+     * Blocking touches does not stop TalkBack from focusing and activating the
+     * app behind the overlay, so hide the activity content from accessibility
+     * while a blocking loader is visible and restore it afterwards.
+     */
+    private fun setContentHiddenFromAccessibility(hidden: Boolean) {
+        val content = activity.findViewById<View>(android.R.id.content) ?: return
+        if (hidden) {
+            if (savedContentA11yImportance == null) {
+                savedContentA11yImportance = content.importantForAccessibility
+                content.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            }
+        } else {
+            savedContentA11yImportance?.let { content.importantForAccessibility = it }
+            savedContentA11yImportance = null
+        }
+    }
+
+    private fun applyAccessibility(view: View, item: LoaderItem) {
+        view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+        val percent = item.progress?.let { "${(it * 100).toInt()}%" }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            view.contentDescription = item.spokenLabel
+            percent?.let { view.stateDescription = it }
+        } else {
+            // No stateDescription before API 30: speak the progress with the label.
+            view.contentDescription = percent?.let { "${item.spokenLabel}, $it" } ?: item.spokenLabel
+        }
     }
 
     private fun collectHitViews(view: View): List<View> {
@@ -346,6 +496,7 @@ class NativeLoaderOverlay(private val activity: Activity) {
         if (item.style == "siri-v2") {
             val edge = SiriV2AroundLoaderView(activity, item)
             edge.setTag(R.id.native_loader_hit_view, true)
+            applyAccessibility(edge, item)
             container.addView(edge, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
             return container
         }
@@ -353,6 +504,7 @@ class NativeLoaderOverlay(private val activity: Activity) {
         if (item.placement == "around") {
             val around = AroundLoaderView(activity, item)
             around.setTag(R.id.native_loader_hit_view, true)
+            applyAccessibility(around, item)
             container.addView(around, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
             return container
         }
@@ -360,6 +512,7 @@ class NativeLoaderOverlay(private val activity: Activity) {
         if (item.style == "chrome") {
             val chrome = buildGraphic(item)
             chrome.setTag(R.id.native_loader_hit_view, true)
+            applyAccessibility(chrome, item)
             val params = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 dp(max(item.thickness, 3.0)),
@@ -382,8 +535,11 @@ class NativeLoaderOverlay(private val activity: Activity) {
             setStroke(1, Color.argb(24, 255, 255, 255))
         }
         card.setTag(R.id.native_loader_hit_view, true)
+        applyAccessibility(card, item)
+        cards[item.id] = card
 
         val graphic = buildGraphic(item)
+        graphic.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         card.addView(graphic, LinearLayout.LayoutParams(dp(item.size), dp(item.size)))
 
         if (item.message.isNotBlank()) {
@@ -393,6 +549,8 @@ class NativeLoaderOverlay(private val activity: Activity) {
             message.textSize = 14f
             message.gravity = Gravity.CENTER
             message.typeface = android.graphics.Typeface.DEFAULT_BOLD
+            // Spoken through the card's content description instead.
+            message.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             val params = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
             params.topMargin = dp(12)
             card.addView(message, params)
@@ -415,16 +573,21 @@ class NativeLoaderOverlay(private val activity: Activity) {
 
     private fun buildGraphic(item: LoaderItem): View {
         if (item.style == "lottie" && item.asset != null) {
+            // Reduced motion: `pause` (or `system` with animations removed) holds a
+            // static middle frame; `slow` plays at about a third of the speed.
+            val paused = nativeLoaderShouldPauseMotion(activity, item)
+            val slowScale = if (nativeLoaderShouldSlowMotion(activity, item)) 0.35 else 1.0
+            val play = item.asset.autoPlay && !paused
             return LottieAnimationView(activity).apply {
                 setBackgroundColor(Color.TRANSPARENT)
                 repeatCount = if (item.asset.loop) LottieDrawable.INFINITE else 0
-                speed = item.asset.speed.toFloat()
+                speed = (item.asset.speed * slowScale).toFloat()
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 addLottieOnCompositionLoadedListener {
-                    if (item.asset.autoPlay) playAnimation()
+                    if (play) playAnimation() else if (paused) progress = 0.5f
                 }
                 loadLottie(item.asset, this)
-                if (item.asset.autoPlay) playAnimation()
+                if (play) playAnimation() else if (paused) progress = 0.5f
             }
         }
 
@@ -499,6 +662,14 @@ class NativeLoaderOverlay(private val activity: Activity) {
     }
 
     private fun dp(value: Number): Int = value.toDouble().toPx(activity)
+
+    /** Strong ease-out, cubic-bezier(0.23, 1, 0.32, 1). */
+    private fun enterInterpolator() = PathInterpolator(0.23f, 1f, 0.32f, 1f)
+
+    private companion object {
+        const val ENTER_DURATION_MS = 220L
+        const val EXIT_DURATION_MS = 160L
+    }
 
     private fun contentTopOffset(): Int {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -771,12 +942,20 @@ class AroundLoaderView(context: Context, private val item: LoaderItem) : View(co
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        postOnAnimation(tick)
+        if (!nativeLoaderShouldPauseMotion(context, item)) {
+            postOnAnimation(tick)
+        }
     }
 
     override fun onDetachedFromWindow() {
         removeCallbacks(tick)
         super.onDetachedFromWindow()
+    }
+
+    private fun animationTime(): Double {
+        if (nativeLoaderShouldPauseMotion(context, item)) return 0.0
+        val scale = if (nativeLoaderShouldSlowMotion(context, item)) 0.35 else 1.0
+        return ((System.currentTimeMillis() - startTime).toDouble() / item.duration) * item.speed * scale
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -787,7 +966,7 @@ class AroundLoaderView(context: Context, private val item: LoaderItem) : View(co
         canvas.drawRect(rect, paint)
         paint.shader = SweepGradient(width / 2f, height / 2f, item.colors, null)
         canvas.save()
-        canvas.rotate((((System.currentTimeMillis() - startTime).toDouble() / item.duration) * item.speed * 140).toFloat(), width / 2f, height / 2f)
+        canvas.rotate((animationTime() * 140).toFloat(), width / 2f, height / 2f)
         canvas.drawArc(rect, -90f, 130f, false, paint)
         canvas.restore()
         paint.shader = null
@@ -900,7 +1079,12 @@ data class LoaderItem(val rawOptions: Map<String, Any?>) {
     val scrimColor: Int? = parseColor(rawOptions["scrimColor"])
     val cornerRadius: Double = number(rawOptions["cornerRadius"]) ?: 24.0
     val autoHide: Double? = number(rawOptions["autoHide"])
+    val minVisibleDuration: Double = clampTiming(number(rawOptions["minVisibleDuration"]))
     val accessibilityLabel: String? = rawOptions["accessibilityLabel"] as? String
+
+    /** Label spoken by TalkBack: `accessibilityLabel`, then `message`, then "Loading". */
+    val spokenLabel: String
+        get() = accessibilityLabel?.takeIf { it.isNotBlank() } ?: message.ifBlank { "Loading" }
     val frame: LoaderFrame? = (rawOptions["frame"] as? Map<*, *>)?.toStringMap()?.let { LoaderFrame.from(it) }
     val asset: LoaderAsset? = (rawOptions["asset"] as? Map<*, *>)?.toStringMap()?.let { LoaderAsset.from(it, if (style == "image") "image" else "lottie") }
 
@@ -1047,6 +1231,15 @@ private fun nativeLoaderShouldPauseMotion(context: Context, item: LoaderItem): B
         Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) != 0f
     }
     return item.reducedMotion == "pause" || (item.reducedMotion == "system" && !animatorsEnabled)
+}
+
+/** `showDelay` / `minVisibleDuration` are clamped to 0..600000 ms (10 minutes). */
+internal fun clampTiming(value: Double?): Double = (value ?: 0.0).coerceIn(0.0, 600_000.0)
+
+private fun nativeLoaderShouldSlowMotion(context: Context, item: LoaderItem): Boolean {
+    if (item.reducedMotion == "slow") return true
+    if (item.reducedMotion != "system") return false
+    return Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 1f
 }
 
 private fun number(value: Any?): Double? {

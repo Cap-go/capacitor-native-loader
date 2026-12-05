@@ -18,6 +18,22 @@ import Lottie
     private var originalVerticalScrollIndicatorInsets: UIEdgeInsets?
     private var originalHorizontalScrollIndicatorInsets: UIEdgeInsets?
     private var shouldRestoreWebViewOnHide = true
+    /// Loaders waiting for `showDelay`, in call order.
+    private var pendingShows: [String: PendingShow] = [:]
+    private var pendingOrder: [String] = []
+    /// Hides deferred until `minVisibleDuration` has passed.
+    private var deferredHides: [String: DispatchWorkItem] = [:]
+    /// Removals scheduled after the exit animation.
+    private var pendingRemovals: [String: DispatchWorkItem] = [:]
+    /// Monotonic presentation time (`DispatchTime.uptimeNanoseconds`), immune to wall-clock changes.
+    private var shownAt: [String: UInt64] = [:]
+
+    private struct PendingShow {
+        let options: [String: Any]
+        /// WebView captured with the show, so a later call cannot retarget its layout.
+        let webView: UIView?
+        let work: DispatchWorkItem
+    }
 
     @objc public func getPluginVersion() -> String {
         return "native"
@@ -32,38 +48,51 @@ import Lottie
     @discardableResult
     public func show(options: [String: Any] = [:], webView: UIView? = nil) -> String {
         return onMainSync {
-            let merged = self.defaults.merging(options) { _, new in new }
-            let item = NativeLoaderItem(options: merged)
+            var merged = self.defaults.merging(options) { _, new in new }
+            let id = merged["id"] as? String ?? "loader-\(UUID().uuidString)"
+            merged["id"] = id
             self.webView = webView ?? self.webView
 
-            if let webViewOptions = merged["webView"] as? [String: Any] {
-                self.shouldRestoreWebViewOnHide = bool(webViewOptions["restoreOnHide"]) ?? true
-                self.setWebViewLayout(options: webViewOptions, webView: self.webView)
+            if let pending = self.pendingShows[id] {
+                // Still waiting for `showDelay`: keep the timer, refresh the options.
+                self.pendingShows[id] = PendingShow(
+                    options: pending.options.merging(merged) { _, new in new },
+                    webView: webView ?? pending.webView,
+                    work: pending.work
+                )
+                return id
             }
 
-            let window = self.ensureOverlayWindow()
-            var nextItems = window.items.filter { $0.id != item.id }
-            nextItems.append(item)
-            window.items = nextItems
-            window.blocksTouches = nextItems.contains { $0.interactionMode == .block }
-            window.loaderOnlyTouches = nextItems.contains { $0.interactionMode == .loaderOnly }
-            window.isHidden = false
-            self.refreshOverlayView()
-            self.syncTouchRouting(for: window)
-
-            self.scheduleAutoHide(for: item)
-
-            if let label = item.accessibilityLabel, !label.isEmpty {
-                UIAccessibility.post(notification: .announcement, argument: label)
+            let isVisible = self.overlayWindow?.items.contains { $0.id == id } ?? false
+            let delay = clampTiming(number(merged["showDelay"]))
+            if delay > 0 && !isVisible {
+                let work = DispatchWorkItem { [weak self] in
+                    guard let self, let pending = self.pendingShows.removeValue(forKey: id) else { return }
+                    self.pendingOrder.removeAll { $0 == id }
+                    self.present(options: pending.options, webView: pending.webView)
+                }
+                self.pendingShows[id] = PendingShow(options: merged, webView: self.webView, work: work)
+                self.pendingOrder.append(id)
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay / 1000, execute: work)
+                return id
             }
 
-            return item.id
+            self.present(options: merged, webView: self.webView)
+            return id
         }
     }
 
     public func update(options: [String: Any]) {
         onMain {
             guard let id = options["id"] as? String else { return }
+            if let pending = self.pendingShows[id] {
+                self.pendingShows[id] = PendingShow(
+                    options: pending.options.merging(options) { _, new in new },
+                    webView: pending.webView,
+                    work: pending.work
+                )
+                return
+            }
             guard let window = self.overlayWindow else { return }
             guard let index = window.items.firstIndex(where: { $0.id == id }) else { return }
 
@@ -83,12 +112,19 @@ import Lottie
 
     public func setProgress(id: String?, progress: Double) {
         onMain {
+            let clamped = max(0, min(1, progress))
+            if let id, let pending = self.pendingShows[id] {
+                var options = pending.options
+                options["progress"] = clamped
+                self.pendingShows[id] = PendingShow(options: options, webView: pending.webView, work: pending.work)
+                return
+            }
             guard let window = self.overlayWindow else { return }
             let targetId = id ?? window.items.last?.id
             guard let targetId, let index = window.items.firstIndex(where: { $0.id == targetId }) else { return }
 
             var options = window.items[index].rawOptions
-            options["progress"] = max(0, min(1, progress))
+            options["progress"] = clamped
             var nextItems = window.items
             nextItems[index] = NativeLoaderItem(options: options)
             window.items = nextItems
@@ -98,66 +134,20 @@ import Lottie
 
     public func hide(id: String? = nil, animated: Bool = true, restoreWebView: Bool = true) {
         onMain {
-            guard let window = self.overlayWindow else { return }
-            let targetId = id ?? window.items.last?.id
+            let targetId = id ?? self.overlayWindow?.items.last?.id ?? self.pendingOrder.last
             guard let targetId else { return }
-
-            self.timers[targetId]?.invalidate()
-            self.timers[targetId] = nil
-
-            let remove = {
-                window.items.removeAll { $0.id == targetId }
-                window.blocksTouches = window.items.contains { $0.interactionMode == .block }
-                window.loaderOnlyTouches = window.items.contains { $0.interactionMode == .loaderOnly }
-                self.refreshOverlayView()
-                if window.items.isEmpty {
-                    window.resignKey()
-                    window.isHidden = true
-                    self.restoreKeyWindow()
-                    if restoreWebView && self.shouldRestoreWebViewOnHide {
-                        self.resetWebViewLayout(animated: animated)
-                    }
-                } else {
-                    self.syncTouchRouting(for: window)
-                }
-            }
-
-            if animated {
-                window.leavingIds.insert(targetId)
-                self.refreshOverlayView()
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: remove)
-            } else {
-                remove()
-            }
+            self.hideItem(id: targetId, animated: animated, restoreWebView: restoreWebView)
         }
     }
 
     public func hideAll(animated: Bool = true, restoreWebView: Bool = true) {
         onMain {
-            guard let window = self.overlayWindow else { return }
-            self.timers.values.forEach { $0.invalidate() }
-            self.timers.removeAll()
-
-            let remove = {
-                window.items.removeAll()
-                window.leavingIds.removeAll()
-                window.blocksTouches = false
-                window.loaderOnlyTouches = false
-                self.refreshOverlayView()
-                window.resignKey()
-                window.isHidden = true
-                self.restoreKeyWindow()
-                if restoreWebView && self.shouldRestoreWebViewOnHide {
-                    self.resetWebViewLayout(animated: animated)
-                }
+            for id in self.pendingOrder {
+                self.cancelPendingShow(id: id)
             }
-
-            if animated {
-                window.leavingIds = Set(window.items.map(\.id))
-                self.refreshOverlayView()
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: remove)
-            } else {
-                remove()
+            let ids = self.overlayWindow?.items.map(\.id) ?? []
+            for id in ids {
+                self.hideItem(id: id, animated: animated, restoreWebView: restoreWebView)
             }
         }
     }
@@ -281,6 +271,9 @@ import Lottie
     }
 
     private func syncTouchRouting(for window: NativeLoaderWindow) {
+        // A blocking loader is modal for VoiceOver too, so the app content
+        // behind it cannot be focused or activated.
+        hostingController?.view.accessibilityViewIsModal = window.blocksTouches
         guard !window.items.isEmpty else { return }
         window.makeKeyAndVisible()
         if window.blocksTouches || window.loaderOnlyTouches {
@@ -334,6 +327,130 @@ import Lottie
     }
 }
 
+// MARK: - Show delay, minimum visible time and dismissal
+
+extension NativeLoader {
+    private func present(options: [String: Any], webView targetWebView: UIView?) {
+        let item = NativeLoaderItem(options: options)
+
+        if let webViewOptions = options["webView"] as? [String: Any] {
+            shouldRestoreWebViewOnHide = bool(webViewOptions["restoreOnHide"]) ?? true
+            setWebViewLayout(options: webViewOptions, webView: targetWebView)
+        }
+
+        let window = ensureOverlayWindow()
+        // Showing again retargets a loader that is waiting to hide or fading out.
+        cancelPendingHide(id: item.id, in: window)
+        let wasVisible = window.items.contains { $0.id == item.id }
+        var nextItems = window.items.filter { $0.id != item.id }
+        nextItems.append(item)
+        window.items = nextItems
+        window.blocksTouches = nextItems.contains { $0.interactionMode == .block }
+        window.loaderOnlyTouches = nextItems.contains { $0.interactionMode == .loaderOnly }
+        window.isHidden = false
+        if !wasVisible {
+            shownAt[item.id] = DispatchTime.now().uptimeNanoseconds
+        }
+        refreshOverlayView()
+        syncTouchRouting(for: window)
+
+        scheduleAutoHide(for: item)
+
+        if !wasVisible {
+            if item.interactionMode == .block {
+                // Move VoiceOver focus into the modal loader and speak its label.
+                UIAccessibility.post(notification: .screenChanged, argument: item.spokenLabel)
+            } else {
+                UIAccessibility.post(notification: .announcement, argument: item.spokenLabel)
+            }
+        }
+    }
+
+    private func hideItem(id targetId: String, animated: Bool, restoreWebView: Bool) {
+        if pendingShows[targetId] != nil {
+            // Hidden before `showDelay` elapsed: it never appears.
+            cancelPendingShow(id: targetId)
+            return
+        }
+
+        guard let window = overlayWindow,
+              let item = window.items.first(where: { $0.id == targetId }) else { return }
+        // Already waiting for `minVisibleDuration` or fading out.
+        guard deferredHides[targetId] == nil, pendingRemovals[targetId] == nil else { return }
+
+        timers[targetId]?.invalidate()
+        timers[targetId] = nil
+
+        let now = DispatchTime.now().uptimeNanoseconds
+        let shown = shownAt[targetId] ?? now
+        let elapsed = Double(now >= shown ? now - shown : 0) / 1_000_000
+        if item.minVisibleDuration > 0 && item.minVisibleDuration > elapsed {
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.deferredHides[targetId] = nil
+                self.dismiss(id: targetId, animated: animated, restoreWebView: restoreWebView)
+            }
+            deferredHides[targetId] = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + (item.minVisibleDuration - elapsed) / 1000, execute: work)
+            return
+        }
+
+        dismiss(id: targetId, animated: animated, restoreWebView: restoreWebView)
+    }
+
+    private func dismiss(id targetId: String, animated: Bool, restoreWebView: Bool) {
+        guard let window = overlayWindow else { return }
+        let wasBlocking = window.blocksTouches
+
+        let remove = { [weak self] in
+            guard let self else { return }
+            self.pendingRemovals[targetId] = nil
+            self.shownAt[targetId] = nil
+            window.leavingIds.remove(targetId)
+            window.items.removeAll { $0.id == targetId }
+            window.blocksTouches = window.items.contains { $0.interactionMode == .block }
+            window.loaderOnlyTouches = window.items.contains { $0.interactionMode == .loaderOnly }
+            self.refreshOverlayView()
+            if window.items.isEmpty {
+                self.hostingController?.view.accessibilityViewIsModal = false
+                window.resignKey()
+                window.isHidden = true
+                self.restoreKeyWindow()
+                if restoreWebView && self.shouldRestoreWebViewOnHide {
+                    self.resetWebViewLayout(animated: animated)
+                }
+            } else {
+                self.syncTouchRouting(for: window)
+            }
+            if wasBlocking && !window.blocksTouches {
+                // Hand VoiceOver focus back to the app content.
+                UIAccessibility.post(notification: .screenChanged, argument: nil)
+            }
+        }
+
+        if animated {
+            window.leavingIds.insert(targetId)
+            refreshOverlayView()
+            let work = DispatchWorkItem(block: remove)
+            pendingRemovals[targetId] = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + nativeLoaderExitDuration, execute: work)
+        } else {
+            remove()
+        }
+    }
+
+    private func cancelPendingShow(id: String) {
+        pendingShows.removeValue(forKey: id)?.work.cancel()
+        pendingOrder.removeAll { $0 == id }
+    }
+
+    private func cancelPendingHide(id: String, in window: NativeLoaderWindow) {
+        deferredHides.removeValue(forKey: id)?.cancel()
+        pendingRemovals.removeValue(forKey: id)?.cancel()
+        window.leavingIds.remove(id)
+    }
+}
+
 final class NativeLoaderWindow: UIWindow, ObservableObject {
     @Published var items: [NativeLoaderItem] = []
     @Published var leavingIds: Set<String> = []
@@ -374,8 +491,28 @@ struct NativeLoaderItem: Identifiable {
     let cornerRadius: CGFloat
     let blurRadius: CGFloat
     let autoHide: Double?
+    let minVisibleDuration: Double
     let accessibilityLabel: String?
     let asset: LoaderAsset?
+
+    /// Label spoken by VoiceOver: `accessibilityLabel`, then `message`, then "Loading".
+    var spokenLabel: String {
+        if let accessibilityLabel, !accessibilityLabel.isEmpty {
+            return accessibilityLabel
+        }
+        return message.ifEmpty("Loading")
+    }
+
+    /// Spoken progress value for determinate loaders.
+    var accessibilityProgressValue: String {
+        guard let progress else { return "" }
+        return "\(Int((progress * 100).rounded())) percent"
+    }
+
+    /// Card-style loaders scale slightly on enter/exit; edge loaders only fade.
+    var scalesOnTransition: Bool {
+        style != .siriV2 && style != .chrome && placement != .around
+    }
 
     init(options: [String: Any]) {
         rawOptions = options
@@ -401,6 +538,7 @@ struct NativeLoaderItem: Identifiable {
         cornerRadius = CGFloat(number(options["cornerRadius"]) ?? 24)
         blurRadius = CGFloat(number(options["blurRadius"]) ?? 0)
         autoHide = number(options["autoHide"])
+        minVisibleDuration = clampTiming(number(options["minVisibleDuration"]))
         accessibilityLabel = options["accessibilityLabel"] as? String
         asset = LoaderAsset(options: options["asset"] as? [String: Any], fallbackType: style == .image ? .image : .lottie)
     }
@@ -473,15 +611,14 @@ struct NativeLoaderRootView: View {
     var body: some View {
         GeometryReader { geometry in
             ZStack {
-                if let scrim = window.items.last?.scrimColor {
-                    scrim.ignoresSafeArea()
-                }
-
                 ForEach(window.items) { item in
-                    itemView(item, geometry: geometry)
-                        .opacity(window.leavingIds.contains(item.id) ? 0 : 1)
-                        .scaleEffect(window.leavingIds.contains(item.id) ? 0.98 : 1)
-                        .animation(.easeOut(duration: 0.18), value: window.leavingIds)
+                    NativeLoaderItemContainer(
+                        item: item,
+                        isLeaving: window.leavingIds.contains(item.id),
+                        showsScrim: item.id == window.items.last?.id
+                    ) { scale in
+                        itemView(item, geometry: geometry, scale: scale)
+                    }
                 }
             }
             .coordinateSpace(name: "NativeLoaderWindow")
@@ -492,21 +629,27 @@ struct NativeLoaderRootView: View {
     }
 
     @ViewBuilder
-    private func itemView(_ item: NativeLoaderItem, geometry: GeometryProxy) -> some View {
+    private func itemView(_ item: NativeLoaderItem, geometry: GeometryProxy, scale: CGFloat) -> some View {
         if item.style == .siriV2 {
             SiriV2AroundLoaderView(item: item)
+                .modifier(ReducedMotionPulse(item: item))
                 .frame(width: geometry.size.width, height: geometry.size.height)
                 .ignoresSafeArea()
         } else if item.placement == .around {
             AroundLoaderView(item: item)
+                .modifier(ReducedMotionPulse(item: item))
                 .frame(width: geometry.size.width, height: geometry.size.height)
                 .ignoresSafeArea()
         } else if item.style == .chrome {
             ChromeLoader(item: item)
+                .modifier(ReducedMotionPulse(item: item))
                 .frame(height: max(item.thickness, 3))
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .padding(.top, geometry.safeAreaInsets.top)
-                .accessibilityLabel(item.accessibilityLabel ?? item.message.ifEmpty("Loading"))
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(item.spokenLabel)
+                .accessibilityValue(item.accessibilityProgressValue)
+                .accessibilityAddTraits(.updatesFrequently)
                 .background(
                     GeometryReader { geo in
                         Color.clear.preference(
@@ -517,6 +660,7 @@ struct NativeLoaderRootView: View {
                 )
         } else {
             LoaderCardView(item: item)
+                .scaleEffect(scale)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment(for: item.placement))
                 .padding(padding(for: item.placement, safeArea: geometry.safeAreaInsets))
         }
@@ -561,6 +705,7 @@ struct LoaderCardView: View {
     var body: some View {
         VStack(spacing: item.message.isEmpty ? 0 : 12) {
             LoaderGraphicView(item: item)
+                .modifier(ReducedMotionPulse(item: item))
                 .frame(width: item.size, height: item.size)
 
             if !item.message.isEmpty {
@@ -582,8 +727,10 @@ struct LoaderCardView: View {
         .shadow(color: .black.opacity(0.22), radius: 28, x: 0, y: 14)
         .blur(radius: item.blurRadius)
         .offset(x: item.placement == .custom ? (item.frame?.minX ?? 0) : 0, y: item.placement == .custom ? (item.frame?.minY ?? 0) : 0)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(item.accessibilityLabel ?? item.message.ifEmpty("Loading"))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(item.spokenLabel)
+        .accessibilityValue(item.accessibilityProgressValue)
+        .accessibilityAddTraits(.updatesFrequently)
         .background(
             GeometryReader { geo in
                 Color.clear.preference(
@@ -596,7 +743,17 @@ struct LoaderCardView: View {
 
     private var cardBackground: some View {
         ZStack {
-            (item.backgroundColor ?? Color.black.opacity(0.68))
+            if let backgroundColor = item.backgroundColor {
+                backgroundColor
+            } else {
+                // System HUD material: blurs the app behind like iOS system
+                // overlays. Kept dark in both appearances because the default
+                // loader palette and white message text are tuned for a dark backdrop.
+                Rectangle()
+                    .fill(.ultraThinMaterial)
+                    .environment(\.colorScheme, .dark)
+                Color.black.opacity(0.42)
+            }
             RoundedRectangle(cornerRadius: item.cornerRadius, style: .continuous)
                 .stroke(Color.white.opacity(0.08), lineWidth: 1)
         }
@@ -633,7 +790,9 @@ struct AroundLoaderView: View {
                 }
             }
         }
-        .accessibilityLabel(item.accessibilityLabel ?? item.message.ifEmpty("Loading"))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(item.spokenLabel)
+        .accessibilityAddTraits(.updatesFrequently)
     }
 }
 
@@ -683,13 +842,15 @@ struct SiriV2AroundLoaderView: View {
                         .foregroundStyle(.white)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
-                    .background(.black.opacity(0.58), in: Capsule())
+                        .background(.black.opacity(0.58), in: Capsule())
                 }
             }
             .compositingGroup()
             .ignoresSafeArea()
         }
-        .accessibilityLabel(item.accessibilityLabel ?? item.message.ifEmpty("Loading"))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(item.spokenLabel)
+        .accessibilityAddTraits(.updatesFrequently)
     }
 }
 
@@ -738,7 +899,11 @@ struct LoaderGraphicView: View {
         switch item.style {
         case .lottie:
             if let asset = item.asset {
-                NativeLottieView(asset: asset)
+                NativeLottieView(
+                    asset: asset,
+                    paused: item.reducedMotion == .pause || (reduceMotion && item.reducedMotion == .system),
+                    speedScale: reduceMotion && item.reducedMotion == .slow ? 0.35 : 1
+                )
             } else {
                 RingLoader(item: item, reduceMotion: reduceMotion)
             }
@@ -1047,48 +1212,91 @@ struct HaloLoader: View {
 
 struct NativeLottieView: UIViewRepresentable {
     let asset: LoaderAsset
+    /// Reduced motion: hold a static frame instead of playing.
+    var paused = false
+    /// Reduced motion `slow`: playback speed multiplier.
+    var speedScale: Double = 1
+
+    /// Latest playback settings. Async (remote) loads read these on completion
+    /// instead of the values captured when the view was created.
+    final class Coordinator {
+        var autoPlay = true
+        var paused = false
+        var speed: Double = 1
+
+        var shouldPlay: Bool {
+            autoPlay && !paused
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
 
     func makeUIView(context: Context) -> LottieAnimationView {
         let view = LottieAnimationView()
         view.backgroundColor = .clear
         view.contentMode = .scaleAspectFit
+        sync(context.coordinator)
         view.loopMode = asset.loop ? .loop : .playOnce
-        view.animationSpeed = CGFloat(asset.speed)
-        load(asset: asset, into: view)
+        view.animationSpeed = CGFloat(context.coordinator.speed)
+        load(asset: asset, into: view, coordinator: context.coordinator)
         return view
     }
 
     func updateUIView(_ view: LottieAnimationView, context: Context) {
+        let coordinator = context.coordinator
+        sync(coordinator)
         view.loopMode = asset.loop ? .loop : .playOnce
-        view.animationSpeed = CGFloat(asset.speed)
-        if asset.autoPlay && !view.isAnimationPlaying {
+        view.animationSpeed = CGFloat(coordinator.speed)
+        if coordinator.shouldPlay && !view.isAnimationPlaying {
             view.play()
-        } else if !asset.autoPlay {
+        } else if !coordinator.shouldPlay && view.isAnimationPlaying {
             view.pause()
+            if coordinator.paused {
+                view.currentProgress = Self.staticFrameProgress
+            }
         }
     }
 
-    private func load(asset: LoaderAsset, into view: LottieAnimationView) {
+    private func sync(_ coordinator: Coordinator) {
+        coordinator.autoPlay = asset.autoPlay
+        coordinator.paused = paused
+        coordinator.speed = asset.speed * speedScale
+    }
+
+    /// Middle of the composition: loader animations often start or end on an
+    /// empty frame, so the midpoint is the most representative still.
+    private static let staticFrameProgress: AnimationProgressTime = 0.5
+
+    private static func startIfNeeded(_ view: LottieAnimationView, coordinator: Coordinator) {
+        view.animationSpeed = CGFloat(coordinator.speed)
+        if coordinator.shouldPlay {
+            view.play()
+        } else if coordinator.paused {
+            view.currentProgress = staticFrameProgress
+        }
+    }
+
+    private func load(asset: LoaderAsset, into view: LottieAnimationView, coordinator: Coordinator) {
         let source = asset.source
         if source.hasPrefix("data:"), let data = dataFromDataUrl(source) {
             view.animation = lottieAnimation(from: data)
-            if asset.autoPlay { view.play() }
+            Self.startIfNeeded(view, coordinator: coordinator)
             return
         }
 
         if let data = source.trimmingCharacters(in: .whitespacesAndNewlines).data(using: .utf8),
            source.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("{") {
             view.animation = lottieAnimation(from: data)
-            if asset.autoPlay { view.play() }
+            Self.startIfNeeded(view, coordinator: coordinator)
             return
         }
 
         if let url = URL(string: source), url.scheme == "http" || url.scheme == "https" {
             LottieAnimation.loadedFrom(url: url, closure: { animation in
                 view.animation = animation
-                if asset.autoPlay {
-                    view.play()
-                }
+                Self.startIfNeeded(view, coordinator: coordinator)
             })
             return
         }
@@ -1102,9 +1310,7 @@ struct NativeLottieView: UIViewRepresentable {
             view.animation = LottieAnimation.named(name)
         }
 
-        if asset.autoPlay {
-            view.play()
-        }
+        Self.startIfNeeded(view, coordinator: coordinator)
     }
 
     private func lottieAnimation(from data: Data) -> LottieAnimation? {
@@ -1176,6 +1382,63 @@ struct NativeImageAssetLoader: View {
     }
 }
 
+/// Exit is shorter than the entrance so dismissal feels responsive.
+let nativeLoaderExitDuration: TimeInterval = 0.16
+
+/// Fades (and for cards, slightly scales) a loader in on appear and out while
+/// leaving. The scrim fades together with its loader instead of popping.
+struct NativeLoaderItemContainer<Content: View>: View {
+    let item: NativeLoaderItem
+    let isLeaving: Bool
+    let showsScrim: Bool
+    @ViewBuilder let content: (CGFloat) -> Content
+
+    @State private var appeared = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let visible = appeared && !isLeaving
+        let scale: CGFloat = visible || reduceMotion || !item.scalesOnTransition ? 1 : 0.96
+        ZStack {
+            if showsScrim, let scrim = item.scrimColor {
+                scrim.ignoresSafeArea()
+            }
+            content(scale)
+        }
+        .opacity(visible ? 1 : 0)
+        .animation(.easeOut(duration: nativeLoaderExitDuration), value: isLeaving)
+        .onAppear {
+            // Strong ease-out (cubic-bezier(0.23, 1, 0.32, 1)) for the entrance.
+            withAnimation(.timingCurve(0.23, 1, 0.32, 1, duration: 0.22)) {
+                appeared = true
+            }
+        }
+    }
+}
+
+/// When the system reduce-motion setting is on and `reducedMotion` is
+/// `system`, loaders stop moving; this keeps a gentle opacity pulse so the
+/// UI still reads as busy instead of frozen.
+struct ReducedMotionPulse: ViewModifier {
+    let item: NativeLoaderItem
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var active: Bool {
+        reduceMotion && item.reducedMotion == .system && item.progress == nil
+    }
+
+    func body(content: Content) -> some View {
+        if active {
+            TimelineView(.animation) { context in
+                let phase = context.date.timeIntervalSinceReferenceDate * 2 * .pi / 1.6
+                content.opacity(0.775 + 0.225 * cos(phase))
+            }
+        } else {
+            content
+        }
+    }
+}
+
 struct LoaderFramePreferenceKey: PreferenceKey {
     static var defaultValue: [String: CGRect] = [:]
 
@@ -1190,6 +1453,11 @@ private func animationTime(_ date: Date, item: NativeLoaderItem, reduceMotion: B
     }
     let speed = reduceMotion && item.reducedMotion == .slow ? max(0.1, item.speed * 0.35) : item.speed
     return date.timeIntervalSinceReferenceDate * speed * (1000 / item.duration)
+}
+
+/// `showDelay` / `minVisibleDuration` are clamped to 0...600000 ms (10 minutes).
+func clampTiming(_ value: Double?) -> Double {
+    return min(600_000, max(0, value ?? 0))
 }
 
 private func defaultDuration(for style: LoaderStyle) -> Double {
