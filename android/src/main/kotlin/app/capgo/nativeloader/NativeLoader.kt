@@ -26,7 +26,6 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
-import android.view.WindowInsets
 import android.view.animation.LinearInterpolator
 import android.view.animation.PathInterpolator
 import android.webkit.WebView
@@ -35,6 +34,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.widget.AppCompatImageView
+import androidx.core.view.WindowInsetsCompat
 import com.airbnb.lottie.LottieAnimationView
 import com.airbnb.lottie.LottieDrawable
 import java.io.File
@@ -358,8 +358,21 @@ class NativeLoaderOverlay(private val activity: Activity) {
     private val exitingViews = mutableMapOf<String, List<View>>()
     private var savedContentA11yImportance: Int? = null
 
+    /**
+     * Views placed against the safe area (system bars and display cutout), by
+     * placement. Their margins are recomputed whenever the overlay is laid out or
+     * receives new insets, so a fold, unfold or rotation never leaves them at the
+     * previous window's offsets.
+     */
+    private val safeAreaViews = mutableMapOf<View, String>()
+
     init {
         root.layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+        root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> applySafeArea() }
+        root.setOnApplyWindowInsetsListener { view, insets ->
+            view.post { applySafeArea() }
+            insets
+        }
         (activity.window.decorView as? ViewGroup)?.addView(root)
     }
 
@@ -368,6 +381,7 @@ class NativeLoaderOverlay(private val activity: Activity) {
         // `withEndAction` does not run on cancel, so the view is removed explicitly.
         exitingViews.remove(item.id)?.let { exiting ->
             exiting.forEach { it.animate().cancel() }
+            forgetSafeAreaViews(exiting.first())
             root.removeView(exiting.first())
         }
         hide(item.id, animated = false)
@@ -400,6 +414,7 @@ class NativeLoaderOverlay(private val activity: Activity) {
 
         val remove = {
             exitingViews.remove(id)
+            forgetSafeAreaViews(view)
             root.removeView(view)
             updateTouchMode()
             after()
@@ -435,6 +450,7 @@ class NativeLoaderOverlay(private val activity: Activity) {
         setContentHiddenFromAccessibility(false)
         exitingViews.values.flatten().forEach { it.animate().cancel() }
         exitingViews.clear()
+        safeAreaViews.clear()
         root.removeAllViews()
         (root.parent as? ViewGroup)?.removeView(root)
         items.clear()
@@ -518,8 +534,8 @@ class NativeLoaderOverlay(private val activity: Activity) {
                 dp(max(item.thickness, 3.0)),
                 Gravity.TOP,
             )
-            params.topMargin = contentTopOffset()
             container.addView(chrome, params)
+            trackSafeArea(chrome, SAFE_AREA_CHROME)
             return container
         }
 
@@ -551,6 +567,8 @@ class NativeLoaderOverlay(private val activity: Activity) {
             message.typeface = android.graphics.Typeface.DEFAULT_BOLD
             // Spoken through the card's content description instead.
             message.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            // Keep long messages readable on wide (unfolded / tablet) windows.
+            message.maxWidth = dp(280)
             val params = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
             params.topMargin = dp(12)
             card.addView(message, params)
@@ -568,6 +586,7 @@ class NativeLoaderOverlay(private val activity: Activity) {
             params.gravity = Gravity.TOP or Gravity.LEFT
         }
         container.addView(card, params)
+        if (item.frame == null) trackSafeArea(card, SAFE_AREA_CARD)
         return container
     }
 
@@ -669,17 +688,57 @@ class NativeLoaderOverlay(private val activity: Activity) {
     private companion object {
         const val ENTER_DURATION_MS = 220L
         const val EXIT_DURATION_MS = 160L
+        const val SAFE_AREA_CARD = "card"
+        const val SAFE_AREA_CHROME = "chrome"
     }
 
-    private fun contentTopOffset(): Int {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            return activity.window.decorView.rootWindowInsets
-                ?.getInsets(WindowInsets.Type.statusBars())
-                ?.top
-                ?: 0
-        }
-        val id = activity.resources.getIdentifier("status_bar_height", "dimen", "android")
-        return if (id > 0) activity.resources.getDimensionPixelSize(id) else 0
+    private fun trackSafeArea(view: View, kind: String) {
+        safeAreaViews[view] = kind
+        applySafeArea(view, kind, safeAreaInsets())
+    }
+
+    private fun forgetSafeAreaViews(container: View) {
+        safeAreaViews.keys.removeAll { it === container || it.parent === container }
+    }
+
+    private fun applySafeArea() {
+        if (safeAreaViews.isEmpty()) return
+        val insets = safeAreaInsets()
+        safeAreaViews.forEach { (view, kind) -> applySafeArea(view, kind, insets) }
+    }
+
+    private fun applySafeArea(view: View, kind: String, insets: android.graphics.Rect) {
+        val params = view.layoutParams as? FrameLayout.LayoutParams ?: return
+        val base = if (kind == SAFE_AREA_CARD) dp(16) else 0
+        val left = if (kind == SAFE_AREA_CARD) max(base, insets.left) else insets.left
+        val top = if (kind == SAFE_AREA_CARD) max(base, insets.top) else insets.top
+        val right = if (kind == SAFE_AREA_CARD) max(base, insets.right) else insets.right
+        val bottom = if (kind == SAFE_AREA_CARD) max(base, insets.bottom) else 0
+        if (params.leftMargin == left && params.topMargin == top && params.rightMargin == right && params.bottomMargin == bottom) return
+        params.setMargins(left, top, right, bottom)
+        view.layoutParams = params
+    }
+
+    /**
+     * System bar and display cutout insets that overlap the overlay, in px. The
+     * overlay is a child of the decor view, which may already be inset by the
+     * system bars (non edge-to-edge apps), so only the overlapping part counts.
+     */
+    private fun safeAreaInsets(): android.graphics.Rect {
+        val raw = root.rootWindowInsets ?: activity.window.decorView.rootWindowInsets ?: return android.graphics.Rect()
+        val insets = WindowInsetsCompat.toWindowInsetsCompat(raw, root)
+            .getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+        val window = root.rootView
+        val location = IntArray(2)
+        root.getLocationInWindow(location)
+        val width = if (root.width > 0) root.width else window.width - location[0]
+        val height = if (root.height > 0) root.height else window.height - location[1]
+        return android.graphics.Rect(
+            max(0, insets.left - location[0]),
+            max(0, insets.top - location[1]),
+            max(0, insets.right - (window.width - location[0] - width)),
+            max(0, insets.bottom - (window.height - location[1] - height)),
+        )
     }
 
 }

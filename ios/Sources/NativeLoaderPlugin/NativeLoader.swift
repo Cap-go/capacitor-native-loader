@@ -18,6 +18,16 @@ import Lottie
     private var originalVerticalScrollIndicatorInsets: UIEdgeInsets?
     private var originalHorizontalScrollIndicatorInsets: UIEdgeInsets?
     private var shouldRestoreWebViewOnHide = true
+    /// Whether the WebView filled its superview before the loader resized it.
+    /// Restoring then tracks the superview's current bounds instead of a frame
+    /// captured before a fold, unfold or rotation.
+    private var originalWebViewFillsSuperview = false
+    /// Resize layout currently applied to the WebView. UIKit resets the frame of a
+    /// view controller's root view on every window layout (key window changes,
+    /// fold, unfold, rotation), so the layout is re-applied whenever it drifts.
+    private var activeWebViewLayout: [String: Any]?
+    private var webViewLayoutObservers: [NSKeyValueObservation] = []
+    private var isApplyingWebViewLayout = false
     /// Loaders waiting for `showDelay`, in call order.
     private var pendingShows: [String: PendingShow] = [:]
     private var pendingOrder: [String] = []
@@ -159,90 +169,15 @@ import Lottie
         }
     }
 
-    public func setWebViewLayout(options: [String: Any], webView: UIView? = nil) {
-        onMain {
-            let target = webView ?? self.webView
-            guard let target else { return }
-            self.webView = target
-
-            let mode = (options["mode"] as? String) ?? "none"
-            guard mode != "none" else { return }
-
-            if self.originalWebViewFrame == nil {
-                self.originalWebViewFrame = target.frame
-            }
-
-            let animated = bool(options["animated"]) ?? true
-            let applyFrame = {
-                if let frameOptions = options["frame"] as? [String: Any] {
-                    target.frame = loaderFrame(from: frameOptions) ?? target.frame
-                } else if mode == "resize", let superview = target.superview {
-                    let insets = insets(from: options["insets"] as? [String: Any])
-                    target.frame = superview.bounds.inset(by: insets)
-                }
-
-                if mode == "inset", let scrollView = (target as? WKWebView)?.scrollView {
-                    if self.originalScrollInsets == nil {
-                        self.originalScrollInsets = scrollView.contentInset
-                        self.originalVerticalScrollIndicatorInsets = scrollView.verticalScrollIndicatorInsets
-                        self.originalHorizontalScrollIndicatorInsets = scrollView.horizontalScrollIndicatorInsets
-                    }
-                    let inset = insets(from: options["insets"] as? [String: Any])
-                    scrollView.contentInset = inset
-                    scrollView.verticalScrollIndicatorInsets = inset
-                    scrollView.horizontalScrollIndicatorInsets = inset
-                }
-            }
-
-            if animated {
-                UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: applyFrame)
-            } else {
-                applyFrame()
-            }
-        }
-    }
-
-    public func resetWebViewLayout(animated: Bool = true) {
-        onMain {
-            guard let target = self.webView else { return }
-            let applyFrame = {
-                if let original = self.originalWebViewFrame {
-                    target.frame = original
-                }
-                if let scrollView = (target as? WKWebView)?.scrollView {
-                    if let contentInset = self.originalScrollInsets {
-                        scrollView.contentInset = contentInset
-                    }
-                    if let verticalIndicatorInsets = self.originalVerticalScrollIndicatorInsets {
-                        scrollView.verticalScrollIndicatorInsets = verticalIndicatorInsets
-                    }
-                    if let horizontalIndicatorInsets = self.originalHorizontalScrollIndicatorInsets {
-                        scrollView.horizontalScrollIndicatorInsets = horizontalIndicatorInsets
-                    }
-                }
-            }
-
-            if animated {
-                UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: applyFrame)
-            } else {
-                applyFrame()
-            }
-
-            self.originalWebViewFrame = nil
-            self.originalScrollInsets = nil
-            self.originalVerticalScrollIndicatorInsets = nil
-            self.originalHorizontalScrollIndicatorInsets = nil
-        }
-    }
-
     private func ensureOverlayWindow() -> NativeLoaderWindow {
         if let overlayWindow {
             return overlayWindow
         }
 
-        guard let scene = UIApplication.shared.connectedScenes
-            .compactMap({ $0 as? UIWindowScene })
-            .first(where: { $0.activationState == .foregroundActive }) else {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        guard let scene = scenes.first(where: { $0.activationState == .foregroundActive })
+            ?? scenes.first(where: { $0.activationState == .foregroundInactive })
+            ?? scenes.first else {
             let fallback = NativeLoaderWindow(frame: UIScreen.main.bounds)
             overlayWindow = fallback
             return fallback
@@ -324,6 +259,135 @@ import Lottie
             fatalError("NativeLoader main-thread sync returned no result")
         }
         return result
+    }
+}
+
+// MARK: - WebView layout
+
+extension NativeLoader {
+    public func setWebViewLayout(options: [String: Any], webView: UIView? = nil) {
+        onMain {
+            let target = webView ?? self.webView
+            guard let target else { return }
+            self.webView = target
+
+            let mode = (options["mode"] as? String) ?? "none"
+            guard mode != "none" else { return }
+
+            if self.originalWebViewFrame == nil {
+                self.originalWebViewFrame = target.frame
+                self.originalWebViewFillsSuperview = target.superview.map { target.frame == $0.bounds } ?? false
+            }
+
+            let animated = bool(options["animated"]) ?? true
+            if webViewLayoutFrame(for: options, target: target) != nil {
+                self.observeWebViewLayout(target)
+                self.activeWebViewLayout = options
+            }
+            let applyFrame = {
+                if let frame = webViewLayoutFrame(for: options, target: target) {
+                    self.isApplyingWebViewLayout = true
+                    target.frame = frame
+                    self.isApplyingWebViewLayout = false
+                }
+
+                if mode == "inset", let scrollView = (target as? WKWebView)?.scrollView {
+                    if self.originalScrollInsets == nil {
+                        self.originalScrollInsets = scrollView.contentInset
+                        self.originalVerticalScrollIndicatorInsets = scrollView.verticalScrollIndicatorInsets
+                        self.originalHorizontalScrollIndicatorInsets = scrollView.horizontalScrollIndicatorInsets
+                    }
+                    let inset = insets(from: options["insets"] as? [String: Any])
+                    scrollView.contentInset = inset
+                    scrollView.verticalScrollIndicatorInsets = inset
+                    scrollView.horizontalScrollIndicatorInsets = inset
+                }
+            }
+
+            if animated {
+                UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: applyFrame)
+            } else {
+                applyFrame()
+            }
+        }
+    }
+
+    public func resetWebViewLayout(animated: Bool = true) {
+        onMain {
+            guard let target = self.webView else { return }
+            self.stopObservingWebViewLayout()
+            let restoredFrame: CGRect?
+            if self.originalWebViewFillsSuperview, let superview = target.superview {
+                // Follow the current window size: the captured frame is stale after a fold or rotation.
+                restoredFrame = superview.bounds
+            } else {
+                restoredFrame = self.originalWebViewFrame
+            }
+            let applyFrame = {
+                if let restoredFrame {
+                    target.frame = restoredFrame
+                }
+                if let scrollView = (target as? WKWebView)?.scrollView {
+                    if let contentInset = self.originalScrollInsets {
+                        scrollView.contentInset = contentInset
+                    }
+                    if let verticalIndicatorInsets = self.originalVerticalScrollIndicatorInsets {
+                        scrollView.verticalScrollIndicatorInsets = verticalIndicatorInsets
+                    }
+                    if let horizontalIndicatorInsets = self.originalHorizontalScrollIndicatorInsets {
+                        scrollView.horizontalScrollIndicatorInsets = horizontalIndicatorInsets
+                    }
+                }
+            }
+
+            if animated {
+                UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: applyFrame)
+            } else {
+                applyFrame()
+            }
+
+            self.originalWebViewFrame = nil
+            self.originalWebViewFillsSuperview = false
+            self.originalScrollInsets = nil
+            self.originalVerticalScrollIndicatorInsets = nil
+            self.originalHorizontalScrollIndicatorInsets = nil
+        }
+    }
+
+    private func observeWebViewLayout(_ target: UIView) {
+        stopObservingWebViewLayout()
+        let handler: (Any, Any) -> Void = { [weak self] _, _ in
+            self?.reapplyWebViewLayout()
+        }
+        var observers = [
+            target.layer.observe(\.bounds, changeHandler: handler),
+            target.layer.observe(\.position, changeHandler: handler)
+        ]
+        if let superview = target.superview {
+            observers.append(superview.layer.observe(\.bounds, changeHandler: handler))
+        }
+        webViewLayoutObservers = observers
+    }
+
+    private func stopObservingWebViewLayout() {
+        webViewLayoutObservers.forEach { $0.invalidate() }
+        webViewLayoutObservers = []
+        activeWebViewLayout = nil
+    }
+
+    /// Puts the resize layout back after UIKit relaid out the WebView, for
+    /// example when the window changes size on a fold, unfold or rotation.
+    private func reapplyWebViewLayout() {
+        onMain {
+            guard !self.isApplyingWebViewLayout,
+                  let options = self.activeWebViewLayout,
+                  let target = self.webView,
+                  let frame = webViewLayoutFrame(for: options, target: target),
+                  target.frame != frame else { return }
+            self.isApplyingWebViewLayout = true
+            target.frame = frame
+            self.isApplyingWebViewLayout = false
+        }
     }
 }
 
@@ -714,7 +778,11 @@ struct LoaderCardView: View {
                     .foregroundStyle(.white)
                     .multilineTextAlignment(.center)
                     .lineLimit(3)
-                    .fixedSize(horizontal: false, vertical: true)
+                    // Wrap long messages at a readable width instead of stretching
+                    // the card across wide (unfolded / tablet) windows. `fixedSize`
+                    // keeps short messages at their natural width.
+                    .frame(maxWidth: 280)
+                    .fixedSize()
             }
         }
         .padding(18)
@@ -1557,6 +1625,16 @@ private func insets(from options: [String: Any]?) -> UIEdgeInsets {
         bottom: CGFloat(number(options["bottom"]) ?? 0),
         right: CGFloat(number(options["right"]) ?? 0)
     )
+}
+
+/// Frame the WebView should have for a `resize` layout (or an explicit `frame`),
+/// computed from the superview's current bounds so it follows window size changes.
+private func webViewLayoutFrame(for options: [String: Any], target: UIView) -> CGRect? {
+    if let frameOptions = options["frame"] as? [String: Any] {
+        return loaderFrame(from: frameOptions)
+    }
+    guard (options["mode"] as? String) == "resize", let superview = target.superview else { return nil }
+    return superview.bounds.inset(by: insets(from: options["insets"] as? [String: Any]))
 }
 
 private func loaderFrame(from options: [String: Any]?) -> CGRect? {
