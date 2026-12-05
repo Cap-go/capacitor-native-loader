@@ -26,6 +26,9 @@ import Lottie
     /// view controller's root view on every window layout (key window changes,
     /// fold, unfold, rotation), so the layout is re-applied whenever it drifts.
     private var activeWebViewLayout: [String: Any]?
+    /// WebView the active layout belongs to. A later `show` may retarget
+    /// `webView`, so reapplication stays bound to the view that is observed.
+    private weak var observedWebView: UIView?
     private var webViewLayoutObservers: [NSKeyValueObservation] = []
     private var isApplyingWebViewLayout = false
     /// Loaders waiting for `showDelay`, in call order.
@@ -367,12 +370,14 @@ extension NativeLoader {
             observers.append(superview.layer.observe(\.bounds, changeHandler: handler))
         }
         webViewLayoutObservers = observers
+        observedWebView = target
     }
 
     private func stopObservingWebViewLayout() {
         webViewLayoutObservers.forEach { $0.invalidate() }
         webViewLayoutObservers = []
         activeWebViewLayout = nil
+        observedWebView = nil
     }
 
     /// Puts the resize layout back after UIKit relaid out the WebView, for
@@ -381,7 +386,7 @@ extension NativeLoader {
         onMain {
             guard !self.isApplyingWebViewLayout,
                   let options = self.activeWebViewLayout,
-                  let target = self.webView,
+                  let target = self.observedWebView,
                   let frame = webViewLayoutFrame(for: options, target: target),
                   target.frame != frame else { return }
             self.isApplyingWebViewLayout = true

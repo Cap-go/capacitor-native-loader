@@ -579,14 +579,17 @@ class NativeLoaderOverlay(private val activity: Activity) {
             item.frame?.height?.toPx(activity) ?: FrameLayout.LayoutParams.WRAP_CONTENT,
             gravityFor(item.placement),
         )
-        params.setMargins(dp(16), dp(16), dp(16), dp(16))
         item.frame?.let {
             params.leftMargin = it.x.toPx(activity)
             params.topMargin = it.y.toPx(activity)
             params.gravity = Gravity.TOP or Gravity.LEFT
         }
         container.addView(card, params)
-        if (item.frame == null) trackSafeArea(card, SAFE_AREA_CARD)
+        // Floating cards are laid out inside the container's padding (the safe
+        // area, at least 16dp per side), so `center` stays centred in the usable
+        // rectangle even when opposite insets differ. The scrim background still
+        // covers the whole container.
+        if (item.frame == null) trackSafeArea(container, SAFE_AREA_CARD)
         return container
     }
 
@@ -708,14 +711,20 @@ class NativeLoaderOverlay(private val activity: Activity) {
     }
 
     private fun applySafeArea(view: View, kind: String, insets: android.graphics.Rect) {
+        if (kind == SAFE_AREA_CARD) {
+            // `view` is the card's full-screen container: pad it to the safe area.
+            val base = dp(16)
+            val left = max(base, insets.left)
+            val top = max(base, insets.top)
+            val right = max(base, insets.right)
+            val bottom = max(base, insets.bottom)
+            if (view.paddingLeft == left && view.paddingTop == top && view.paddingRight == right && view.paddingBottom == bottom) return
+            view.setPadding(left, top, right, bottom)
+            return
+        }
         val params = view.layoutParams as? FrameLayout.LayoutParams ?: return
-        val base = if (kind == SAFE_AREA_CARD) dp(16) else 0
-        val left = if (kind == SAFE_AREA_CARD) max(base, insets.left) else insets.left
-        val top = if (kind == SAFE_AREA_CARD) max(base, insets.top) else insets.top
-        val right = if (kind == SAFE_AREA_CARD) max(base, insets.right) else insets.right
-        val bottom = if (kind == SAFE_AREA_CARD) max(base, insets.bottom) else 0
-        if (params.leftMargin == left && params.topMargin == top && params.rightMargin == right && params.bottomMargin == bottom) return
-        params.setMargins(left, top, right, bottom)
+        if (params.leftMargin == insets.left && params.topMargin == insets.top && params.rightMargin == insets.right) return
+        params.setMargins(insets.left, insets.top, insets.right, 0)
         view.layoutParams = params
     }
 

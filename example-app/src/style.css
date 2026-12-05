@@ -180,8 +180,9 @@ pre#plugin-output {
     grid-template-columns: 1fr;
   }
 
+  /* Two columns while each still fits a label, one column on very narrow screens. */
   .actions {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(max(120px, calc(50% - 6px)), 1fr));
   }
 
   header button {
