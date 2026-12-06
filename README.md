@@ -26,6 +26,7 @@ We build, improve and fix our plugins with heavy use of AI, so issues usually ge
 
 ## Features
 
+- **Foldable ready**: tested on iPhone Duo and Pixel 9 Pro Fold. See [Foldables, tablets and split screen](#foldables-tablets-and-split-screen).
 - Native loader styles: `siri`, `siri-v2`, `chrome`, `orbit`, `ring`, `pulse`, `dots`, `bars`, `wave`, `halo`, and `around`.
 - Asset loaders: native Lottie JSON and native image views from bundled assets, file URLs, remote URLs, or data URLs.
 - Placements: center, top, bottom, left, right, fullscreen, around the screen, or custom frame.
@@ -53,6 +54,13 @@ bun run previews
 ```
 
 The preview clips are captured from the example app running in a real simulator/emulator and sliced into WebP demos.
+
+## Foldables, tablets and split screen
+
+The built-in placements (`center`, `fullscreen`, `around` and the edge placements) stay correctly sized across fold, unfold and rotation. For card-style loaders, a `custom` placement keeps the `frame` you pass, so update it after the window changes size. On iOS and Android, the `chrome` and `siri-v2` styles always draw around the screen edges and ignore `frame`, so they follow the window on their own; on web, `custom` applies `frame` to their wrapper too, so update it there as well. Built-in placements ignore any `frame` left over from an earlier `custom` placement.
+
+- **iPhone Duo**: tested on the iPhone Duo simulator (iOS 27.2) on the folded cover screen, the unfolded inner screen, and through a live fold and unfold.
+- **Android foldables**: tested on a Pixel 9 Pro Fold emulator (Android 16) folded, unfolded and through a live fold. The loader overlay stays up through the fold and re-lays out to the new size, as long as your activity declares the fold and rotation `configChanges` (`orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|navigation|density`, the fold-related entries of the current Capacitor app template, which also lists `locale|uiMode`; only add `uiMode` if your app handles theme changes itself, and check projects created from older templates for missing entries). If the activity is recreated instead, the loader is removed with it; show it again.
 
 ## Install
 

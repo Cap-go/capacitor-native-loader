@@ -3,7 +3,6 @@ html {
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
   touch-action: manipulation;
-  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
 }
 
 body {
@@ -26,8 +25,12 @@ body {
 body {
   margin: 0;
   min-height: 100dvh;
-  padding: max(18px, env(safe-area-inset-top)) 18px max(18px, env(safe-area-inset-bottom));
+  /* Safe areas once, on every side: the iPhone Duo cover screen keeps its
+     status bar and camera hole on the right edge, punch-hole cameras sit on top. */
+  padding: max(18px, env(safe-area-inset-top)) max(18px, env(safe-area-inset-right))
+    max(18px, env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left));
   display: grid;
+  overflow-x: hidden;
   place-items: center;
   background:
     radial-gradient(circle at 18% 16%, rgba(113, 246, 255, 0.16), transparent 26%),
@@ -52,8 +55,7 @@ select {
   box-shadow: 0 18px 52px rgba(0, 0, 0, 0.34);
 }
 
-header,
-.actions {
+header {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -65,6 +67,12 @@ h1 {
   margin: 0;
   font-size: clamp(1.25rem, 3vw, 1.75rem);
   line-height: 1.15;
+}
+
+.actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 12px;
 }
 
 .controls {
@@ -153,6 +161,8 @@ pre#plugin-output {
   background: #060b14;
   border: 1px solid rgba(168, 184, 204, 0.18);
   color: #c9d7e8;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   font:
     0.84rem/1.45 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
@@ -170,7 +180,11 @@ pre#plugin-output {
     grid-template-columns: 1fr;
   }
 
-  .actions button,
+  /* Two columns while each still fits a label, one column on very narrow screens. */
+  .actions {
+    grid-template-columns: repeat(auto-fit, minmax(max(120px, calc(50% - 6px)), 1fr));
+  }
+
   header button {
     flex: 1 1 136px;
   }
