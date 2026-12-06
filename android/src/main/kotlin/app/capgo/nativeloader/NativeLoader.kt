@@ -574,12 +574,15 @@ class NativeLoaderOverlay(private val activity: Activity) {
             card.addView(message, params)
         }
 
+        // Only `custom` uses the frame: a frame kept from an earlier custom placement must not pin a
+        // built-in placement, which follows the window and its safe area instead.
+        val customFrame = if (item.placement == "custom") item.frame else null
         val params = FrameLayout.LayoutParams(
-            item.frame?.width?.toPx(activity) ?: FrameLayout.LayoutParams.WRAP_CONTENT,
-            item.frame?.height?.toPx(activity) ?: FrameLayout.LayoutParams.WRAP_CONTENT,
+            customFrame?.width?.toPx(activity) ?: FrameLayout.LayoutParams.WRAP_CONTENT,
+            customFrame?.height?.toPx(activity) ?: FrameLayout.LayoutParams.WRAP_CONTENT,
             gravityFor(item.placement),
         )
-        item.frame?.let {
+        customFrame?.let {
             params.leftMargin = it.x.toPx(activity)
             params.topMargin = it.y.toPx(activity)
             params.gravity = Gravity.TOP or Gravity.LEFT
@@ -589,7 +592,7 @@ class NativeLoaderOverlay(private val activity: Activity) {
         // area, at least 16dp per side), so `center` stays centred in the usable
         // rectangle even when opposite insets differ. The scrim background still
         // covers the whole container.
-        if (item.frame == null) trackSafeArea(container, SAFE_AREA_CARD)
+        if (customFrame == null) trackSafeArea(container, SAFE_AREA_CARD)
         return container
     }
 
