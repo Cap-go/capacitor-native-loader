@@ -3,6 +3,7 @@ import Capacitor
 
 @objc(NativeLoaderPlugin)
 public class NativeLoaderPlugin: CAPPlugin, CAPBridgedPlugin {
+    private let pluginVersion: String = "9.0.1"
     public let identifier = "NativeLoaderPlugin"
     public let jsName = "NativeLoader"
     public let pluginMethods: [CAPPluginMethod] = [
@@ -86,7 +87,7 @@ public class NativeLoaderPlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func getPluginVersion(_ call: CAPPluginCall) {
         call.resolve([
-            "version": implementation.getPluginVersion()
+            "version": self.pluginVersion
         ])
     }
 }

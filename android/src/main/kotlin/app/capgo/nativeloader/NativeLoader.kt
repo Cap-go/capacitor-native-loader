@@ -49,7 +49,6 @@ import kotlin.math.min
 import kotlin.math.sin
 
 object NativeLoader {
-    private const val VERSION = "native"
     private val mainHandler = Handler(Looper.getMainLooper())
     private val defaults = mutableMapOf<String, Any?>()
     private val timers = mutableMapOf<String, Runnable>()
@@ -69,9 +68,6 @@ object NativeLoader {
     private class PendingShow(var activity: Activity, val options: MutableMap<String, Any?>, var webView: View?) {
         var runnable: Runnable? = null
     }
-
-    @JvmStatic
-    fun getPluginVersion(): String = VERSION
 
     @JvmStatic
     fun configure(defaults: Map<String, Any?>) {

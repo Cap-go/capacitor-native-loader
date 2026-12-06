@@ -48,10 +48,6 @@ import Lottie
         let work: DispatchWorkItem
     }
 
-    @objc public func getPluginVersion() -> String {
-        return "native"
-    }
-
     public func configure(defaults: [String: Any]) {
         onMain {
             self.defaults.merge(defaults) { _, new in new }
