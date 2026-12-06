@@ -60,7 +60,7 @@ The preview clips are captured from the example app running in a real simulator/
 The built-in placements (`center`, `fullscreen`, `around` and the edge placements) stay correctly sized across fold, unfold and rotation. For card-style loaders, a `custom` placement keeps the `frame` you pass, so update it after the window changes size. The `chrome` and `siri-v2` styles always draw around the screen edges and ignore `frame`, so they follow the window on their own.
 
 - **iPhone Duo**: tested on the iPhone Duo simulator (iOS 27.2) on the folded cover screen, the unfolded inner screen, and through a live fold and unfold.
-- **Android foldables**: tested on a Pixel 9 Pro Fold emulator (Android 16) folded, unfolded and through a live fold. The loader overlay stays up through the fold and re-lays out to the new size, as long as your activity declares the fold and rotation `configChanges` (`orientation|screenSize|smallestScreenSize|screenLayout`, as the Capacitor template does). If the activity is recreated instead, the loader is removed with it; show it again.
+- **Android foldables**: tested on a Pixel 9 Pro Fold emulator (Android 16) folded, unfolded and through a live fold. The loader overlay stays up through the fold and re-lays out to the new size, as long as your activity declares the fold and rotation `configChanges` (`orientation|screenSize|smallestScreenSize|screenLayout|density`, as the Capacitor template does). If the activity is recreated instead, the loader is removed with it; show it again.
 
 ## Install
 
