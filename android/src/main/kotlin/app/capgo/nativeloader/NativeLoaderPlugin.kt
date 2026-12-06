@@ -11,6 +11,7 @@ import org.json.JSONObject
 
 @CapacitorPlugin(name = "NativeLoader")
 class NativeLoaderPlugin : Plugin() {
+    private val pluginVersion = "9.0.1"
 
     @PluginMethod
     fun configure(call: PluginCall) {
@@ -85,7 +86,7 @@ class NativeLoaderPlugin : Plugin() {
 
     @PluginMethod
     fun getPluginVersion(call: PluginCall) {
-        call.resolve(JSObject().put("version", NativeLoader.getPluginVersion()))
+        call.resolve(JSObject().put("version", pluginVersion))
     }
 
     override fun handleOnDestroy() {
