@@ -26,6 +26,7 @@ We build, improve and fix our plugins with heavy use of AI, so issues usually ge
 
 ## Features
 
+- **Foldable ready**: tested on iPhone Duo folded, unfolded and while folding. See [Foldables, tablets and split screen](#foldables-tablets-and-split-screen).
 - Native loader styles: `siri`, `siri-v2`, `chrome`, `orbit`, `ring`, `pulse`, `dots`, `bars`, `wave`, `halo`, and `around`.
 - Asset loaders: native Lottie JSON and native image views from bundled assets, file URLs, remote URLs, or data URLs.
 - Placements: center, top, bottom, left, right, fullscreen, around the screen, or custom frame.
@@ -53,6 +54,13 @@ bun run previews
 ```
 
 The preview clips are captured from the example app running in a real simulator/emulator and sliced into WebP demos.
+
+## Foldables, tablets and split screen
+
+The loader stays centred and correctly sized across fold, unfold and rotation.
+
+- **iPhone Duo**: tested on the folded cover screen, the unfolded inner screen, and while folding and unfolding live.
+- **Android foldables (Galaxy Z Fold, Pixel Fold), tablets and multi-window**: The plugin follows the live window size instead of a size cached at launch.
 
 ## Install
 
