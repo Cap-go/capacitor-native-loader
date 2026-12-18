@@ -3,7 +3,7 @@ import Capacitor
 
 @objc(NativeLoaderPlugin)
 public class NativeLoaderPlugin: CAPPlugin, CAPBridgedPlugin {
-    private let pluginVersion: String = "9.0.3"
+    private let pluginVersion: String = "9.0.4"
     public let identifier = "NativeLoaderPlugin"
     public let jsName = "NativeLoader"
     public let pluginMethods: [CAPPluginMethod] = [
