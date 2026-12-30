@@ -32,14 +32,8 @@ export function pinIntrinsicCanvasSize(
   };
 
   const { x, y } = canvasInsets(computed);
-  const cappedBorderBox =
-    (!aspectRatio || aspectRatio.startsWith('auto')) &&
-    constrained &&
-    (x > 0 || y > 0) &&
-    autoWidth &&
-    autoHeight &&
-    width > 0 &&
-    height > 0;
+  const cappedIntrinsic = constrained && autoWidth && autoHeight && width > 0 && height > 0;
+  const cappedBorderBox = cappedIntrinsic && (!aspectRatio || aspectRatio.startsWith('auto')) && (x > 0 || y > 0);
   const naturalWidth = `${width + x}px`;
   const naturalHeight = `${height + y}px`;
   // Grow past CSS minimums without changing the intrinsic ratio, even for odd dimensions.
@@ -77,7 +71,8 @@ export function pinIntrinsicCanvasSize(
     }
     // A minimum at or above a maximum masks both probes. Check for intrinsic
     // axes without the caps, while leaving stylesheet width and height in force.
-    if (cappedBorderBox && (!pinnedWidth || !pinnedHeight)) {
+    const hasMinimum = parseFloat(computed.minWidth) > 0 || parseFloat(computed.minHeight) > 0;
+    if (cappedIntrinsic && (cappedBorderBox || hasMinimum) && (!pinnedWidth || !pinnedHeight)) {
       const css = style.cssText;
       try {
         style.maxWidth = style.maxHeight = 'none';
@@ -101,7 +96,7 @@ export function pinIntrinsicCanvasSize(
   const inlineRatio = style.aspectRatio;
   let pinnedRatio = '';
   let update: (() => void) | undefined;
-  const reconcileLimits = constrained && pinnedWidth && pinnedHeight && width > 0 && height > 0;
+  const reconcileLimits = cappedIntrinsic && pinnedWidth && pinnedHeight;
   // An explicit ratio sizes the border box, while the intrinsic ratio sizes only its content.
   // Responsive auto axes otherwise inherit every rounding error from the resized bitmap.
   if (
@@ -112,7 +107,8 @@ export function pinIntrinsicCanvasSize(
     height > 0 &&
     (!aspectRatio || aspectRatio.startsWith('auto'))
   ) {
-    pinnedRatio = style.aspectRatio = `${width} / ${height}`;
+    style.aspectRatio = `${width} / ${height}`;
+    pinnedRatio = style.aspectRatio;
   }
   if (reconcileLimits && cappedBorderBox) {
     update = () => {
@@ -135,27 +131,35 @@ export function pinIntrinsicCanvasSize(
     };
     update();
   } else if (reconcileLimits) {
-    const explicit =
-      aspectRatio && !aspectRatio.startsWith('auto') ? aspectRatio.split('/').map(parseFloat) : undefined;
-    const ratio = explicit ? explicit[0] / (explicit[1] ?? 1) : width / height;
-    const insetX = explicit ? 0 : x;
-    const insetY = explicit ? 0 : y;
-    const ledHeight = explicit ? `${(width + x) / ratio}px` : naturalHeight;
     update = () => {
-      // Start width-led. A clipped height means the other maximum now binds.
-      style.width = pinnedWidth = naturalWidth;
-      style.height = pinnedHeight = 'auto';
+      style.width = naturalWidth;
+      style.height = 'auto';
       const box = window.getComputedStyle(canvas);
-      const h = parseFloat(box.height) - insetY;
-      if (h > 0 && (parseFloat(box.width) - insetX) / h > ratio * 1.01) {
-        style.width = pinnedWidth = 'auto';
-        style.height = pinnedHeight = ledHeight;
+      const currentRatio = box.aspectRatio;
+      const explicit =
+        currentRatio && !currentRatio.startsWith('auto') ? currentRatio.split('/').map(parseFloat) : undefined;
+      const ratio = explicit ? explicit[0] / (explicit[1] ?? 1) : width / height;
+      const w = parseFloat(box.width) - (explicit ? 0 : x);
+      const h = parseFloat(box.height) - (explicit ? 0 : y);
+      // A height cap can shrink the width, and a minimum height can expand it.
+      // Let CSS resolve percentage limits and give minimums precedence.
+      if (h > 0 && (w > h * ratio * 1.01 || (parseFloat(box.minHeight) > 0 && h * ratio > w * 1.01))) {
+        style.width = 'auto';
+        style.height = explicit ? `${(width + x) / ratio}px` : naturalHeight;
       }
+      pinnedWidth = style.width;
+      pinnedHeight = style.height;
     };
     update();
   } else {
-    if (pinnedWidth) style.width = pinnedWidth;
-    if (pinnedHeight) style.height = pinnedHeight;
+    if (pinnedWidth) {
+      style.width = pinnedWidth;
+      pinnedWidth = style.width;
+    }
+    if (pinnedHeight) {
+      style.height = pinnedHeight;
+      pinnedHeight = style.height;
+    }
   }
 
   const restore = () => {

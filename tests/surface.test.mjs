@@ -283,6 +283,97 @@ test.each([
   }
 });
 
+test('a changing stylesheet ratio uses the new cap and restores rounded inline lengths', () => {
+  const previous = globalThis.window;
+  const canvas = new TestCanvas();
+  canvas.width = 320;
+  let height = '';
+  canvas.style = {
+    width: '',
+    aspectRatio: '',
+    get height() {
+      return height;
+    },
+    set height(value) {
+      height = value.endsWith('px') ? `${Number.parseFloat(value).toFixed(3)}px` : value;
+    },
+  };
+  let aspectRatio = '3 / 1';
+  try {
+    globalThis.window = {
+      getComputedStyle: ({ width, style }) => {
+        const ratio = parseFloat(aspectRatio);
+        const h = Math.min(100, parseFloat(style.height) || (parseFloat(style.width) || width) / ratio);
+        const w = parseFloat(style.width) || h * ratio;
+        return { aspectRatio, maxHeight: '100px', width: `${w}px`, height: `${h}px` };
+      },
+    };
+    const pin = pinIntrinsicCanvasSize(canvas);
+    expect(canvas.style.height).toBe('106.667px');
+    pin.restore();
+    expect(canvas.style.height).toBe('');
+
+    canvas.width = 300;
+    aspectRatio = '4 / 1';
+    const restarted = pinIntrinsicCanvasSize(canvas);
+    expect(window.getComputedStyle(canvas)).toMatchObject({ width: '300px', height: '75px' });
+    aspectRatio = '1 / 1';
+    restarted.update();
+    expect(window.getComputedStyle(canvas)).toMatchObject({ width: '100px', height: '100px' });
+    restarted.restore();
+  } finally {
+    globalThis.window = previous;
+  }
+});
+
+test.each(['Width', 'Height'])('a minimum above max%s preserves a square ratio as the parent grows', (axis) => {
+  const previous = globalThis.window;
+  const canvas = new TestCanvas();
+  canvas.width = 100;
+  canvas.height = 200;
+  let limit = 120;
+  canvas.style = {
+    width: '',
+    height: '',
+    aspectRatio: '',
+    maxWidth: '',
+    maxHeight: '',
+    get cssText() {
+      return JSON.stringify([this.maxWidth, this.maxHeight]);
+    },
+    set cssText(value) {
+      [this.maxWidth, this.maxHeight] = JSON.parse(value);
+    },
+  };
+  try {
+    globalThis.window = {
+      getComputedStyle: ({ width, style }) => {
+        const clamp = (value) => Math.max(170, style[`max${axis}`] === 'none' ? value : Math.min(limit, value));
+        const w = parseFloat(style.width);
+        const h = parseFloat(style.height);
+        const size = clamp(w || h || width);
+        return {
+          aspectRatio: '1 / 1',
+          [`max${axis}`]: '100%',
+          [`min${axis}`]: '170px',
+          width: `${axis === 'Width' ? size : w || size}px`,
+          height: `${axis === 'Height' ? size : h || size}px`,
+        };
+      },
+    };
+    const pin = pinIntrinsicCanvasSize(canvas);
+    canvas.width = canvas.height = 340;
+    for (limit of [120, 400]) {
+      pin.update();
+      expect(window.getComputedStyle(canvas)).toMatchObject({ width: '170px', height: '170px' });
+    }
+    pin.restore();
+    expect(canvas.style).toMatchObject({ width: '', height: '', maxWidth: '', maxHeight: '' });
+  } finally {
+    globalThis.window = previous;
+  }
+});
+
 test('a capped border-box respects a square stylesheet aspect-ratio', () => {
   const previous = globalThis.window;
   const canvas = new TestCanvas();
