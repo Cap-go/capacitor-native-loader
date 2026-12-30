@@ -139,13 +139,18 @@ export function pinIntrinsicCanvasSize(
       const explicit =
         currentRatio && !currentRatio.startsWith('auto') ? currentRatio.split('/').map(parseFloat) : undefined;
       const ratio = explicit ? explicit[0] / (explicit[1] ?? 1) : width / height;
-      const w = parseFloat(box.width) - (explicit ? 0 : x);
+      const ledWidth = parseFloat(box.width);
+      const w = ledWidth - (explicit ? 0 : x);
       const h = parseFloat(box.height) - (explicit ? 0 : y);
       // A height cap can shrink the width, and a minimum height can expand it.
       // Let CSS resolve percentage limits and give minimums precedence.
       if (h > 0 && (w > h * ratio * 1.01 || (parseFloat(box.minHeight) > 0 && h * ratio > w * 1.01))) {
         style.width = 'auto';
         style.height = explicit ? `${(width + x) / ratio}px` : naturalHeight;
+        if (Math.abs(parseFloat(window.getComputedStyle(canvas).width) - ledWidth) < 0.5) {
+          style.width = naturalWidth;
+          style.height = 'auto';
+        }
       }
       pinnedWidth = style.width;
       pinnedHeight = style.height;

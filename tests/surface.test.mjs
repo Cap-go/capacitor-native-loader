@@ -326,6 +326,44 @@ test('a changing stylesheet ratio uses the new cap and restores rounded inline l
   }
 });
 
+test('a 640×360 canvas capped by a 360px parent keeps its 240px minimum height', () => {
+  const previous = globalThis.window;
+  const canvas = new TestCanvas();
+  canvas.width = 640;
+  canvas.height = 360;
+  canvas.style = {
+    width: '',
+    height: '',
+    aspectRatio: '',
+    get cssText() {
+      return '';
+    },
+    set cssText(value) {
+      this.maxWidth = this.maxHeight = value;
+    },
+  };
+  try {
+    globalThis.window = {
+      getComputedStyle: ({ width, height, style }) => {
+        const ratio = width / height;
+        const h = parseFloat(style.height);
+        const w = Math.min(style.maxWidth === 'none' ? Infinity : 360, parseFloat(style.width) || h * ratio || width);
+        return {
+          maxWidth: '100%',
+          minHeight: '240px',
+          width: `${w}px`,
+          height: `${Math.max(240, h || w / ratio)}px`,
+        };
+      },
+    };
+    const pin = pinIntrinsicCanvasSize(canvas);
+    expect(window.getComputedStyle(canvas)).toMatchObject({ width: '360px', height: '240px' });
+    pin.restore();
+  } finally {
+    globalThis.window = previous;
+  }
+});
+
 test.each(['Width', 'Height'])('a minimum above max%s preserves a square ratio as the parent grows', (axis) => {
   const previous = globalThis.window;
   const canvas = new TestCanvas();
