@@ -12,53 +12,8 @@ import type {
   NativeLoaderSurfaceStyleOptions,
   NativeLoaderSurfaceUpdateOptions,
 } from './definitions.js';
+import { pinIntrinsicCanvasSize } from './surface-sizing.js';
 import { normalizeSurfaceStyle, WebLoaderSurfaceRenderer, type WebLoaderSurfaceState } from './surface-web-renderer.js';
-
-function pinIntrinsicCanvasSize(canvas: HTMLCanvasElement): (() => void) | undefined {
-  if (typeof window === 'undefined') return;
-  const { style } = canvas;
-  const inlineWidth = style.width;
-  const inlineHeight = style.height;
-  const autoWidth = !inlineWidth || inlineWidth === 'auto';
-  const autoHeight = !inlineHeight || inlineHeight === 'auto';
-  if (!autoWidth && !autoHeight) return;
-
-  const { width: computedWidth, height: computedHeight } = window.getComputedStyle(canvas);
-  const originalWidth = canvas.getAttribute('width');
-  const originalHeight = canvas.getAttribute('height');
-  const restoreBitmap = () => {
-    if (originalWidth === null) canvas.removeAttribute('width');
-    else canvas.setAttribute('width', originalWidth);
-    if (originalHeight === null) canvas.removeAttribute('height');
-    else canvas.setAttribute('height', originalHeight);
-  };
-
-  // Probe before the client observes or transfers the canvas. Leave stylesheet-sized axes responsive.
-  // Doubling preserves the aspect ratio even for odd bitmap dimensions.
-  canvas.width *= 2;
-  canvas.height *= 2;
-  const resized = window.getComputedStyle(canvas);
-  const hiddenIntrinsic = computedWidth === 'auto' && computedHeight === 'auto';
-  const pinWidth = autoWidth && (hiddenIntrinsic || resized.width !== computedWidth);
-  const pinHeight = autoHeight && (hiddenIntrinsic || resized.height !== computedHeight);
-  restoreBitmap();
-  if (!pinWidth && !pinHeight) return;
-  // Hidden canvases can report auto throughout the probe. Use the restored intrinsic size.
-  const width = computedWidth === 'auto' ? `${canvas.width}px` : computedWidth;
-  const height = computedHeight === 'auto' ? `${canvas.height}px` : computedHeight;
-  if (pinWidth) style.width = width;
-  if (pinHeight) style.height = height;
-
-  return () => {
-    // Restore intrinsic dimensions before removing the pins so restarts use the original layout.
-    try {
-      restoreBitmap();
-    } finally {
-      if (pinWidth && style.width === width) style.width = inlineWidth;
-      if (pinHeight && style.height === height) style.height = inlineHeight;
-    }
-  };
-}
 
 function serializeLoaderOptions(options: Partial<NativeLoaderSurfaceUpdateOptions>): Record<string, string> {
   const payload: Record<string, string> = {};

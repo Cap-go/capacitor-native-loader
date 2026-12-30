@@ -84,14 +84,12 @@ test('stop cancels queued startup and waits for an in-flight mount before teardo
 
 test.each(['', 'auto'])('web canvas stabilizes at DPR 2 with inline sizing %j and starts clear', (size) => {
   const computedSize = (inline, bitmap) => (inline && inline !== 'auto' ? inline : `${bitmap + 12}px`);
-  const canvas = {
-    width: 300,
-    height: 150,
+  const canvas = Object.assign(new TestCanvas(), {
     style: { width: size, height: size },
     getBoundingClientRect() {
       return { width: this.width * 2, height: this.height * 2 };
     },
-  };
+  });
   const renderer = new WebLoaderSurfaceRenderer(canvas, { alpha: true, state: { backgroundColor: 'transparent' } });
   const previous = globalThis.window;
   try {
@@ -115,6 +113,9 @@ test.each(['', 'auto'])('web canvas stabilizes at DPR 2 with inline sizing %j an
     expect([canvas.width, canvas.height]).toEqual([600, 300]);
     expect(canvas.style).toEqual({ width: '312px', height: '162px' });
     expect(renderer.state.backgroundColor).toBeUndefined();
+    renderer.stop();
+    expect(canvas.style).toEqual({ width: size, height: size });
+    expect([canvas.width, canvas.height]).toEqual([300, 150]);
   } finally {
     if (previous === undefined) delete globalThis.window;
     else globalThis.window = previous;
@@ -132,6 +133,71 @@ class TestCanvas {
   }
 }
 
+test('web preserves stylesheet width and auto height after DPR 2 bitmap rounding', () => {
+  const previous = globalThis.window;
+  const canvas = new TestCanvas();
+  canvas.style = { width: '', height: '' };
+  let container = 333;
+  try {
+    globalThis.window = {
+      devicePixelRatio: 2,
+      getComputedStyle: ({ width, height, style }) => ({
+        width: style.width || `${container}px`,
+        height: style.height || `${(container * height) / width}px`,
+      }),
+    };
+    const renderer = new WebLoaderSurfaceRenderer(canvas, { alpha: true, state: {} });
+    renderer.syncCanvasSize();
+    expect([canvas.width, canvas.height]).toEqual([666, 334]);
+    container = 222;
+    renderer.syncCanvasSize();
+    expect([canvas.width, canvas.height]).toEqual([444, 222]);
+    expect(window.getComputedStyle(canvas).height).toBe('111px');
+    expect(canvas.style).toEqual({ width: '', height: '' });
+    renderer.stop();
+    expect([canvas.width, canvas.height]).toEqual([300, 150]);
+  } finally {
+    if (previous === undefined) delete globalThis.window;
+    else globalThis.window = previous;
+  }
+});
+
+test.each([100, 200])('native max-width at %ipx allows growth only up to the original intrinsic width', async (initial) => {
+  const previousCanvas = globalThis.HTMLCanvasElement;
+  const previousWindow = globalThis.window;
+  let container = initial;
+  try {
+    globalThis.HTMLCanvasElement = TestCanvas;
+    globalThis.window = {
+      getComputedStyle: ({ width, height, style }) => {
+        const usedWidth = Math.min(container, parseFloat(style.width) || width);
+        return {
+          maxWidth: '100%',
+          width: `${usedWidth}px`,
+          height: style.height || `${(usedWidth * height) / width}px`,
+        };
+      },
+    };
+    const canvas = new TestCanvas();
+    canvas.style = { width: '', height: '' };
+    const loader = new NativeLoaderSurface(canvas);
+    await loader.start();
+    canvas.width = initial * 2;
+    canvas.height = initial;
+    expect(window.getComputedStyle(canvas)).toMatchObject({ width: `${initial}px`, height: `${initial / 2}px` });
+    container = 600;
+    expect(window.getComputedStyle(canvas)).toMatchObject({ width: '300px', height: '150px' });
+    await loader.stop();
+    expect(canvas.style).toEqual({ width: '', height: '' });
+    expect([canvas.width, canvas.height]).toEqual([300, 150]);
+  } finally {
+    if (previousCanvas === undefined) delete globalThis.HTMLCanvasElement;
+    else globalThis.HTMLCanvasElement = previousCanvas;
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  }
+});
+
 test.each([
   ['none', 300],
   ['block', 301],
@@ -145,6 +211,7 @@ test.each([
       getComputedStyle: ({ style, width, height }) => {
         if (style.display === 'none') return { ...style };
         return {
+          maxHeight: '100%',
           width: `${containerWidth}px`,
           height: style.height === 'auto' ? `${(containerWidth * height) / width}px` : style.height,
         };

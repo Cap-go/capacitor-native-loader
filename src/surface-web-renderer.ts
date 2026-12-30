@@ -1,6 +1,7 @@
 import type { SurfaceTelemetry } from '@capgo/capacitor-native-surface';
 
 import type { NativeLoaderSurfaceStyle, NativeLoaderSurfaceUpdateOptions } from './definitions.js';
+import { pinIntrinsicCanvasSize } from './surface-sizing.js';
 
 interface RgbaColor {
   r: number;
@@ -142,6 +143,7 @@ export class WebLoaderSurfaceRenderer {
   private readonly onTelemetry?: (stats: SurfaceTelemetry) => void;
   private state: WebLoaderSurfaceState;
 
+  private restoreCanvasSize?: () => void;
   private rafId: number | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private running = false;
@@ -196,6 +198,8 @@ export class WebLoaderSurfaceRenderer {
     }
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
+    this.restoreCanvasSize?.();
+    this.restoreCanvasSize = undefined;
   }
 
   public syncCanvasSize(): void {
@@ -221,15 +225,9 @@ export class WebLoaderSurfaceRenderer {
     const nextWidth = Math.max(64, Math.round((cssWidth * dpr) / 2) * 2);
     const nextHeight = Math.max(64, Math.round((cssHeight * dpr) / 2) * 2);
     if (this.canvas.width !== nextWidth || this.canvas.height !== nextHeight) {
+      this.restoreCanvasSize ??= pinIntrinsicCanvasSize(this.canvas);
       this.canvas.width = nextWidth;
       this.canvas.height = nextHeight;
-      // Only pin axes whose layout follows the intrinsic bitmap dimensions.
-      const resized = window.getComputedStyle(this.canvas);
-      const { style } = this.canvas;
-      const pinWidth = resized.width !== width && (!style.width || style.width === 'auto');
-      const pinHeight = resized.height !== height && (!style.height || style.height === 'auto');
-      if (pinWidth) style.width = width;
-      if (pinHeight) style.height = height;
     }
   }
 
