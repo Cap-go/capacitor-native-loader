@@ -225,10 +225,11 @@ export class WebLoaderSurfaceRenderer {
       this.canvas.height = nextHeight;
       // Only pin axes whose layout follows the intrinsic bitmap dimensions.
       const resized = window.getComputedStyle(this.canvas);
-      const pinWidth = resized.width !== width && !this.canvas.style.width;
-      const pinHeight = resized.height !== height && !this.canvas.style.height;
-      if (pinWidth) this.canvas.style.width = width;
-      if (pinHeight) this.canvas.style.height = height;
+      const { style } = this.canvas;
+      const pinWidth = resized.width !== width && (!style.width || style.width === 'auto');
+      const pinHeight = resized.height !== height && (!style.height || style.height === 'auto');
+      if (pinWidth) style.width = width;
+      if (pinHeight) style.height = height;
     }
   }
 

@@ -82,11 +82,12 @@ test('stop cancels queued startup and waits for an in-flight mount before teardo
   expect(unmount).toHaveBeenCalledTimes(1);
 });
 
-test('intrinsic canvas dimensions stabilize at 2x and transparent starts clear', () => {
+test.each(['', 'auto'])('web canvas stabilizes at DPR 2 with inline sizing %j and starts clear', (size) => {
+  const computedSize = (inline, bitmap) => (inline && inline !== 'auto' ? inline : `${bitmap + 12}px`);
   const canvas = {
     width: 300,
     height: 150,
-    style: {},
+    style: { width: size, height: size },
     getBoundingClientRect() {
       return { width: this.width * 2, height: this.height * 2 };
     },
@@ -97,8 +98,8 @@ test('intrinsic canvas dimensions stabilize at 2x and transparent starts clear',
     globalThis.window = {
       devicePixelRatio: 2,
       getComputedStyle: (element) => ({
-        width: element.style.width || `${element.width + 12}px`,
-        height: element.style.height || `${element.height + 12}px`,
+        width: computedSize(element.style.width, element.width),
+        height: computedSize(element.style.height, element.height),
         boxSizing: 'border-box',
         paddingLeft: '5px',
         paddingRight: '5px',
