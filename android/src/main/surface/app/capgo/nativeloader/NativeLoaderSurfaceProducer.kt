@@ -27,6 +27,22 @@ class NativeLoaderSurfaceProducer : NativeSurfaceProducer {
     private var state = NativeLoaderSurfaceState()
     private var elapsedTime = 0.0
 
+    // ColorMatrix operates on straight components. Force opaque output before compositing.
+    private val rgbPaint: Paint by lazy {
+        Paint().apply {
+            colorFilter = ColorMatrixColorFilter(
+                ColorMatrix(
+                    floatArrayOf(
+                        1f, 0f, 0f, 0f, 0f,
+                        0f, 1f, 0f, 0f, 0f,
+                        0f, 0f, 1f, 0f, 0f,
+                        0f, 0f, 0f, 0f, 255f,
+                    ),
+                ),
+            )
+        }
+    }
+
     private val alphaPaint: Paint by lazy {
         Paint().apply {
             colorFilter = ColorMatrixColorFilter(
@@ -111,7 +127,7 @@ class NativeLoaderSurfaceProducer : NativeSurfaceProducer {
                                 state = snapshot,
                             )
                             surfaceCanvas.drawColor(Color.BLACK)
-                            surfaceCanvas.drawBitmap(offscreenBitmap, 0f, 0f, null)
+                            surfaceCanvas.drawBitmap(offscreenBitmap, 0f, 0f, rgbPaint)
                             val src = Rect(0, 0, width, height)
                             val dst = Rect(0, height, width, height * 2)
                             surfaceCanvas.drawBitmap(offscreenBitmap, src, dst, alphaPaint)

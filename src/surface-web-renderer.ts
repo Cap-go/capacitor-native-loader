@@ -156,6 +156,7 @@ export class WebLoaderSurfaceRenderer {
     this.alpha = options.alpha;
     this.onTelemetry = options.onTelemetry;
     this.state = { ...options.state };
+    this.applyUpdate(options.state);
   }
 
   public start(autoResize = true): void {
@@ -200,13 +201,17 @@ export class WebLoaderSurfaceRenderer {
   public syncCanvasSize(): void {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const rect = this.canvas.getBoundingClientRect();
-    const cssWidth = rect.width || this.canvas.width || 160;
-    const cssHeight = rect.height || this.canvas.height || 160;
+    if (!rect.width || !rect.height) return;
+    const { width: cssWidth, height: cssHeight } = rect;
     const nextWidth = Math.max(64, Math.round((cssWidth * dpr) / 2) * 2);
     const nextHeight = Math.max(64, Math.round((cssHeight * dpr) / 2) * 2);
     if (this.canvas.width !== nextWidth || this.canvas.height !== nextHeight) {
       this.canvas.width = nextWidth;
       this.canvas.height = nextHeight;
+      // Only pin axes whose layout follows the intrinsic bitmap dimensions.
+      const resized = this.canvas.getBoundingClientRect();
+      if (resized.width !== cssWidth && !this.canvas.style.width) this.canvas.style.width = `${cssWidth}px`;
+      if (resized.height !== cssHeight && !this.canvas.style.height) this.canvas.style.height = `${cssHeight}px`;
     }
   }
 
@@ -304,6 +309,10 @@ export class WebLoaderSurfaceRenderer {
         break;
     }
 
+    if (this.state.progress !== null && ['dots', 'orbit', 'wave', 'halo', 'siri'].includes(this.state.style)) {
+      this.drawRing(ctx, cx, cy, size * 1.16, strokeWidth * 0.5, time, accent, secondary);
+    }
+
     if (hasText) {
       const fontSize = Math.max(11, Math.min(textReserve * 0.55, width * 0.095));
       ctx.font = `600 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
@@ -373,6 +382,7 @@ export class WebLoaderSurfaceRenderer {
     ctx.stroke();
 
     const sweepRatio = this.state.progress ?? 0.28 + 0.44 * (0.5 + 0.5 * Math.sin(time * 2.2));
+    if (sweepRatio === 0) return;
     const startAngle = this.state.progress === null ? time * 3.4 - Math.PI * 0.5 : -Math.PI * 0.5;
     const totalSweep = Math.max(0.02, sweepRatio) * Math.PI * 2;
     const segments = 24;
@@ -402,8 +412,8 @@ export class WebLoaderSurfaceRenderer {
     ctx.lineWidth = Math.max(2, strokeWidth * 0.72);
 
     for (let index = 0; index < ringCount; index += 1) {
-      const rawPhase = this.state.progress ?? time * 0.78 + index / ringCount;
-      const phase = ((rawPhase % 1) + 1) % 1;
+      const rawPhase = time * 0.78 + index / ringCount;
+      const phase = this.state.progress ?? ((rawPhase % 1) + 1) % 1;
       const eased = 1 - Math.pow(1 - phase, 2.2);
       const radius = Math.max(3, maxR * (0.16 + eased * 0.84));
       const color = mixColor(accent, secondary, index / ringCount);

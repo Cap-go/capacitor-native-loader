@@ -416,11 +416,11 @@ export interface NativeLoaderStateResult {
 }
 
 /**
- * Plugin version payload.
+ * Plugin version response payload.
  */
 export interface PluginVersionResult {
   /**
-   * Version identifier returned by the platform implementation.
+   * Native/web implementation version string.
    */
   version: string;
 }
@@ -571,6 +571,18 @@ export interface NativeLoaderSurfaceUpdateOptions extends NativeLoaderSurfaceSty
  */
 export interface NativeLoaderSurfaceOptions
   extends Omit<NativeSurfaceClientOptions, 'producer'>, NativeLoaderSurfaceUpdateOptions {
+  /**
+   * Stream stacked RGB and alpha frames for transparent canvas rendering.
+   * @default true
+   */
+  alpha?: boolean;
+
+  /**
+   * Forward canvas input events to the native producer.
+   * @default false
+   */
+  forwardInput?: boolean;
+
   /**
    * Rendering mode: `'canvas'` (Mode A, default) or `'native-view'` (Mode B).
    *

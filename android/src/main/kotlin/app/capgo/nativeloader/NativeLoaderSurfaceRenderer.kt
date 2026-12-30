@@ -224,6 +224,15 @@ class NativeLoaderSurfaceRenderer {
             NativeLoaderSurfaceStyle.SIRI -> drawSiri(canvas, centerX, centerY, graphicSize, time, state)
         }
 
+        if (state.progress != null) {
+            when (state.style) {
+                NativeLoaderSurfaceStyle.DOTS, NativeLoaderSurfaceStyle.ORBIT, NativeLoaderSurfaceStyle.WAVE,
+                NativeLoaderSurfaceStyle.HALO, NativeLoaderSurfaceStyle.SIRI ->
+                    drawRing(canvas, centerX, centerY, graphicSize * 1.16f, strokeWidth * 0.5f, time, state)
+                else -> Unit
+            }
+        }
+
         if (hasText) {
             drawCaption(
                 canvas = canvas,
@@ -238,7 +247,7 @@ class NativeLoaderSurfaceRenderer {
 
     private fun resolveStrokeWidth(graphicSize: Float, custom: Float?): Float {
         if (custom != null && custom > 0f) {
-            return custom.coerceIn(1.5f, graphicSize * 0.22f)
+            return custom.coerceIn(1.5f, max(1.5f, graphicSize * 0.22f))
         }
         return max(2.5f, graphicSize * 0.085f)
     }
@@ -305,6 +314,7 @@ class NativeLoaderSurfaceRenderer {
         canvas.drawOval(rectBuffer, strokePaint)
 
         val sweepRatio = state.progress ?: (0.28 + 0.44 * (0.5 + 0.5 * sin(time * 2.2)))
+        if (sweepRatio == 0.0) return
         val startDeg = if (state.progress == null) {
             ((time * 3.4 * 180.0 / PI) - 90.0).toFloat()
         } else {
@@ -338,8 +348,8 @@ class NativeLoaderSurfaceRenderer {
         strokePaint.strokeWidth = max(2f, strokeWidth * 0.72f)
 
         for (index in 0 until ringCount) {
-            val basePhase = state.progress ?: (time * 0.78 + index.toDouble() / ringCount)
-            val phase = (basePhase % 1.0).let { if (it < 0.0) it + 1.0 else it }
+            val basePhase = time * 0.78 + index.toDouble() / ringCount
+            val phase = state.progress ?: (basePhase % 1.0).let { if (it < 0.0) it + 1.0 else it }
             val eased = 1.0 - (1.0 - phase).pow(2.2)
             val radius = max(3f, maxRadius * (0.16 + eased * 0.84).toFloat())
             val fade = max(0.0, 1.0 - phase).toFloat()
@@ -505,6 +515,7 @@ class NativeLoaderSurfaceRenderer {
         time: Double,
         state: NativeLoaderSurfaceState,
     ) {
+        fillPaint.alpha = 255
         val orbRadius = size * 0.25f
         val orbitOffset = size * 0.13f
         for (index in 0 until 4) {

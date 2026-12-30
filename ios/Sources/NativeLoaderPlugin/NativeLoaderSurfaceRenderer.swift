@@ -46,6 +46,13 @@ public final class NativeLoaderSurfaceRenderer {
         )
 
         drawStyle(in: context, frame: frame)
+        if state.progress != nil, [.dots, .orbit, .wave, .halo, .siri].contains(state.style) {
+            let outerRing = LoaderDrawFrame(
+                center: frame.center, size: graphicSize * 1.16, strokeWidth: frame.strokeWidth * 0.5,
+                time: time, state: state
+            )
+            drawRing(in: context, frame: outerRing)
+        }
 
         if hasText {
             let captionRect = CGRect(
@@ -146,6 +153,7 @@ public final class NativeLoaderSurfaceRenderer {
         context.strokePath()
 
         let sweepRatio = frame.state.progress ?? (0.28 + 0.44 * (0.5 + 0.5 * sin(frame.time * 2.2)))
+        guard sweepRatio > 0 else { return }
         let startAngle = frame.state.progress == nil ? CGFloat(frame.time * 3.4 - Double.pi * 0.5) : CGFloat(-Double.pi * 0.5)
         let totalSweep = CGFloat(max(0.02, sweepRatio) * Double.pi * 2.0)
 
@@ -172,8 +180,8 @@ public final class NativeLoaderSurfaceRenderer {
         context.setLineWidth(max(2.0, frame.strokeWidth * 0.72))
 
         for index in 0..<ringCount {
-            let basePhase = frame.state.progress ?? (frame.time * 0.78 + Double(index) / Double(ringCount))
-            let phase = basePhase.truncatingRemainder(dividingBy: 1.0)
+            let basePhase = frame.time * 0.78 + Double(index) / Double(ringCount)
+            let phase = frame.state.progress ?? basePhase.truncatingRemainder(dividingBy: 1.0)
             let eased = 1.0 - pow(1.0 - phase, 2.2)
             let radius = max(3.0, maxRadius * CGFloat(0.16 + eased * 0.84))
             let fade = CGFloat(max(0.0, 1.0 - phase))

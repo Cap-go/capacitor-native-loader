@@ -1,7 +1,5 @@
 package app.capgo.nativeloader
 
-import app.capgo.nativesurface.core.NativeSurfaceManager
-import app.capgo.nativesurface.core.NativeSurfaceRegistry
 import com.getcapacitor.JSArray
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
@@ -17,9 +15,7 @@ class NativeLoaderPlugin : Plugin() {
 
     override fun load() {
         super.load()
-        context?.applicationContext?.let { NativeSurfaceManager.setApplicationContext(it) }
-        NativeSurfaceRegistry.registerProducer("native-loader") { NativeLoaderSurfaceProducer() }
-        NativeSurfaceRegistry.registerViewProvider(NativeLoaderViewProvider())
+        registerLoaderSurfaces(context?.applicationContext)
     }
 
     @PluginMethod

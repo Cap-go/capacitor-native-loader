@@ -54,7 +54,14 @@ export class NativeLoaderSurface {
   private viewController: NativeViewController | null = null;
   private webRenderer: WebLoaderSurfaceRenderer | null = null;
   private ownedWebCanvas: HTMLCanvasElement | null = null;
-  private started = false;
+  private operations = Promise.resolve();
+  private generation = 0;
+
+  private enqueue(operation: () => Promise<void>): Promise<void> {
+    const result = this.operations.then(operation);
+    this.operations = result.catch(() => undefined);
+    return result;
+  }
 
   constructor(target: HTMLCanvasElement | HTMLElement, options: NativeLoaderSurfaceOptions = {}) {
     this.target = target;
@@ -88,9 +95,23 @@ export class NativeLoaderSurface {
    * or starts the Canvas2D preview on web.
    */
   public async start(): Promise<void> {
-    if (this.started) return;
-    this.started = true;
+    const generation = this.generation;
+    return this.enqueue(async () => {
+      if (generation !== this.generation || this.webRenderer || this.viewController || this.client) return;
+      await this.startBackend(generation);
+    });
+  }
 
+  private async startBackend(generation: number): Promise<void> {
+    try {
+      await this.createBackend(generation);
+    } catch (error) {
+      await this.releaseBackend().catch(() => undefined);
+      throw error;
+    }
+  }
+
+  private async createBackend(generation: number): Promise<void> {
     const alpha = this.options.alpha ?? true;
 
     if (!Capacitor.isNativePlatform()) {
@@ -104,23 +125,11 @@ export class NativeLoaderSurface {
       return;
     }
 
-    const nativeOptions: Record<string, string> = {
-      ...this.options.options,
-      ...serializeLoaderOptions({
-        style: this.state.style,
-        accentColor: this.state.accentColor,
-        secondaryColor: this.state.secondaryColor,
-        text: this.state.text,
-        textColor: this.state.textColor,
-        backgroundColor: this.state.backgroundColor,
-        thickness: this.state.thickness,
-        speed: this.state.speed,
-        progress: this.state.progress,
-      }),
-    };
-
     const { NativeSurfaceClient: SurfaceClientCtor, NativeViewController: ViewControllerCtor } =
       await import('@capgo/capacitor-native-surface');
+
+    if (generation !== this.generation) return;
+    const nativeOptions = { ...this.options.options, ...serializeLoaderOptions(this.state) };
 
     if (this.mode === 'native-view') {
       this.viewController = new ViewControllerCtor(this.target, {
@@ -154,9 +163,11 @@ export class NativeLoaderSurface {
    * Stops the native surface stream or unmounts the native view and frees resources.
    */
   public async stop(): Promise<void> {
-    if (!this.started) return;
-    this.started = false;
+    this.generation++;
+    return this.enqueue(() => this.releaseBackend());
+  }
 
+  private async releaseBackend(): Promise<void> {
     if (this.webRenderer) {
       this.webRenderer.stop();
       this.webRenderer = null;
@@ -168,13 +179,15 @@ export class NativeLoaderSurface {
     }
 
     if (this.viewController) {
-      await this.viewController.unmount();
+      const backend = this.viewController;
       this.viewController = null;
+      await backend.unmount();
     }
 
     if (this.client) {
-      await this.client.stop();
+      const backend = this.client;
       this.client = null;
+      await backend.stop();
     }
   }
 
@@ -183,84 +196,35 @@ export class NativeLoaderSurface {
    * and optionally updates accent color, text, speed, or thickness in the same command.
    */
   public async setStyle(style: NativeLoaderSurfaceStyle, options: NativeLoaderSurfaceStyleOptions = {}): Promise<void> {
-    const normalized = normalizeSurfaceStyle(style);
-    const merged: NativeLoaderSurfaceUpdateOptions = { ...options, style: normalized };
-    this.applyLocalState(merged);
-
-    if (this.webRenderer) {
-      this.webRenderer.applyUpdate(merged);
-      return;
-    }
-    if (this.client) {
-      await this.client.sendCommand('setStyle', serializeLoaderOptions(merged));
-    }
+    return this.update({ ...options, style: normalizeSurfaceStyle(style) });
   }
 
   /**
    * Sets determinate progress (`0` to `1`), or `null` to return to indeterminate animation.
    */
   public async setProgress(progress: number | null): Promise<void> {
-    const normalized =
-      progress === null || !Number.isFinite(progress) || progress < 0 ? null : Math.min(1, Math.max(0, progress));
-    this.state.progress = normalized;
-
-    if (this.webRenderer) {
-      this.webRenderer.applyUpdate({ progress: normalized });
-      return;
-    }
-    if (this.client) {
-      await this.client.sendCommand('setProgress', {
-        progress: normalized === null ? '' : String(normalized),
-      });
-    }
+    return this.update({ progress });
   }
 
   /**
    * Updates the optional caption text shown below the loader.
    */
   public async setText(text: string): Promise<void> {
-    this.state.text = text;
-    if (this.webRenderer) {
-      this.webRenderer.applyUpdate({ text });
-      return;
-    }
-    if (this.client) {
-      await this.client.sendCommand('setText', { text });
-    }
+    return this.update({ text });
   }
 
   /**
    * Updates the loader accent (and optional secondary gradient) color.
    */
   public async setAccentColor(accentColor: string, secondaryColor?: string): Promise<void> {
-    this.state.accentColor = accentColor;
-    if (secondaryColor !== undefined) {
-      this.state.secondaryColor = secondaryColor;
-    }
-    if (this.webRenderer) {
-      this.webRenderer.applyUpdate({ accentColor, secondaryColor });
-      return;
-    }
-    if (this.client) {
-      const payload: Record<string, string> = { accentColor };
-      if (secondaryColor !== undefined) payload.secondaryColor = secondaryColor;
-      await this.client.sendCommand('setAccentColor', payload);
-    }
+    return this.update({ accentColor, secondaryColor });
   }
 
   /**
    * Updates the animation speed multiplier (`0.1` to `8`).
    */
   public async setSpeed(speed: number): Promise<void> {
-    const clamped = Math.min(8, Math.max(0.1, Number.isFinite(speed) ? speed : 1));
-    this.state.speed = clamped;
-    if (this.webRenderer) {
-      this.webRenderer.applyUpdate({ speed: clamped });
-      return;
-    }
-    if (this.client) {
-      await this.client.sendCommand('setSpeed', { speed: String(clamped) });
-    }
+    return this.update({ speed: Math.min(8, Math.max(0.1, Number.isFinite(speed) ? speed : 1)) });
   }
 
   /**
@@ -268,13 +232,19 @@ export class NativeLoaderSurface {
    */
   public async update(options: NativeLoaderSurfaceUpdateOptions): Promise<void> {
     this.applyLocalState(options);
-    if (this.webRenderer) {
-      this.webRenderer.applyUpdate(options);
-      return;
-    }
-    if (this.client) {
-      await this.client.sendCommand('update', serializeLoaderOptions(options));
-    }
+    const generation = this.generation;
+    return this.enqueue(async () => {
+      if (generation !== this.generation) return;
+      if (this.webRenderer) {
+        this.webRenderer.applyUpdate(options);
+      } else if (this.client) {
+        await this.client.sendCommand('update', serializeLoaderOptions(options));
+      } else if (this.viewController) {
+        // NativeViewController accepts visual options only at mount time.
+        await this.releaseBackend();
+        if (generation === this.generation) await this.startBackend(generation);
+      }
+    });
   }
 
   /**

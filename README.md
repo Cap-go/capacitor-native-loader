@@ -79,9 +79,11 @@ Use the `capacitor-plugins` skill from `cap-go/capacitor-skills` to install the 
 If you prefer Manual Setup, install the plugin by running the following commands and follow the platform-specific instructions below:
 
 ```bash
-npm install @capgo/capacitor-native-loader
+npm install @capgo/capacitor-native-loader @capgo/capacitor-native-surface
 npx cap sync
 ```
+
+For embedded loaders, install both packages directly in your app before running `npx cap sync` so Capacitor registers native-surface. Fullscreen-only Android apps can omit the second package.
 
 ## Usage
 
