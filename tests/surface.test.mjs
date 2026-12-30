@@ -183,6 +183,45 @@ test.each([
   }
 });
 
+test('web resizes a bordered responsive canvas without accumulating rounding drift at DPR 1', () => {
+  const previous = globalThis.window;
+  const canvas = new TestCanvas();
+  canvas.style = { width: '100%', height: 'auto', aspectRatio: '' };
+  let container = 364;
+  try {
+    globalThis.window = {
+      devicePixelRatio: 1,
+      getComputedStyle: ({ width, height, style }) => ({
+        boxSizing: 'border-box',
+        aspectRatio: style.aspectRatio || `auto ${width} / ${height}`,
+        paddingLeft: '0px',
+        paddingRight: '0px',
+        paddingTop: '0px',
+        paddingBottom: '0px',
+        borderLeftWidth: '1px',
+        borderRightWidth: '1px',
+        borderTopWidth: '1px',
+        borderBottomWidth: '1px',
+        width: `${container}px`,
+        height: `${2 + ((container - 2) * height) / width}px`,
+      }),
+    };
+    const renderer = new WebLoaderSurfaceRenderer(canvas, { alpha: true, state: {} });
+    for (; container <= 1024; container += 11) {
+      renderer.syncCanvasSize();
+      // The 2:1 content excludes both borders and rounds to even bitmap dimensions.
+      expect(canvas.height).toBe(Math.round((container - 2) / 4) * 2);
+    }
+    expect(canvas.style.aspectRatio).toBe('');
+    expect([canvas.width, canvas.height]).toEqual([1022, 512]);
+    renderer.stop();
+    expect([canvas.width, canvas.height]).toEqual([300, 150]);
+  } finally {
+    if (previous === undefined) delete globalThis.window;
+    else globalThis.window = previous;
+  }
+});
+
 test('web scales a tiny responsive bitmap proportionally before expanding at DPR 2', () => {
   const previous = globalThis.window;
   const canvas = new TestCanvas();

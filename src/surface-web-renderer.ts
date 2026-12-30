@@ -144,6 +144,7 @@ export class WebLoaderSurfaceRenderer {
   private state: WebLoaderSurfaceState;
 
   private sizePin?: ReturnType<typeof pinIntrinsicCanvasSize>;
+  private intrinsicBitmap?: { width: number; height: number };
   private rafId: number | null = null;
   private disconnectResize?: () => void;
   private running = false;
@@ -197,9 +198,16 @@ export class WebLoaderSurfaceRenderer {
     this.disconnectResize = undefined;
     this.sizePin?.restore();
     this.sizePin = undefined;
+    this.intrinsicBitmap = undefined;
   }
 
   public syncCanvasSize(): void {
+    // An unpinned auto axis uses the bitmap ratio. Never measure from the last rounded frame.
+    if (this.intrinsicBitmap) {
+      const { width, height } = this.intrinsicBitmap;
+      if (this.canvas.width !== width) this.canvas.width = width;
+      if (this.canvas.height !== height) this.canvas.height = height;
+    }
     if (this.sizePin) this.sizePin.update?.();
     else this.sizePin = pinIntrinsicCanvasSize(this.canvas);
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -209,6 +217,11 @@ export class WebLoaderSurfaceRenderer {
     let cssWidth = parseFloat(width);
     let cssHeight = parseFloat(height);
     if (layout.boxSizing === 'border-box') {
+      if (this.sizePin && !this.intrinsicBitmap && (!layout.aspectRatio || layout.aspectRatio.startsWith('auto'))) {
+        const { width, height, style } = this.canvas;
+        const autoAxis = !style.width || style.width === 'auto' || !style.height || style.height === 'auto';
+        if (autoAxis && width > 0 && height > 0) this.intrinsicBitmap = { width, height };
+      }
       cssWidth -=
         parseFloat(layout.paddingLeft) +
         parseFloat(layout.paddingRight) +
