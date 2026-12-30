@@ -49,6 +49,15 @@ export function pinIntrinsicCanvasSize(canvas: HTMLCanvasElement): (() => void) 
       canvas.height = Math.max(1, Math.ceil(height / width));
       if (parseFloat(window.getComputedStyle(canvas).height) < parseFloat(computedHeight)) pinnedHeight = `${height}px`;
     }
+
+    if (cappedWidth && cappedHeight && pinnedWidth && pinnedHeight) {
+      // A one-pixel height removes the height constraint from the width probe.
+      // If the canvas can now grow wider, max-height was the binding limit.
+      canvas.width = width * 2;
+      canvas.height = 1;
+      if (parseFloat(window.getComputedStyle(canvas).width) > parseFloat(computedWidth)) pinnedWidth = '';
+      else pinnedHeight = '';
+    }
   } finally {
     restoreBitmap();
   }

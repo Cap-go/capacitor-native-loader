@@ -31,6 +31,7 @@ mock.module('@capgo/capacitor-native-surface', () => ({
   },
 }));
 
+const { pinIntrinsicCanvasSize } = await import('../src/surface-sizing.ts');
 const { NativeLoaderSurface } = await import('../src/surface.ts');
 const { WebLoaderSurfaceRenderer } = await import('../src/surface-web-renderer.ts');
 
@@ -155,6 +156,51 @@ test('web preserves stylesheet width and auto height after DPR 2 bitmap rounding
     expect(window.getComputedStyle(canvas).height).toBe('111px');
     expect(canvas.style).toEqual({ width: '', height: '' });
     renderer.stop();
+    expect([canvas.width, canvas.height]).toEqual([300, 150]);
+  } finally {
+    if (previous === undefined) delete globalThis.window;
+    else globalThis.window = previous;
+  }
+});
+
+test.each([
+  [200, '400', '100%', 'width'],
+  [200, 'auto', '100%', 'width'],
+  [200, '400', '100vh', 'width'],
+  [600, '100', '100%', 'height'],
+])('canvas in %i×%s with max-height %s pins only %s', (containerWidth, containerHeight, maxHeight, axis) => {
+  const previous = globalThis.window;
+  const canvas = new TestCanvas();
+  canvas.style = { width: '', height: '' };
+  let limitWidth = containerWidth;
+  let limitHeight = maxHeight === '100vh' ? 760 : Number(containerHeight) || Infinity;
+  try {
+    globalThis.window = {
+      getComputedStyle: ({ width, height, style }) => {
+        const scale = Math.min(1, limitWidth / width, limitHeight / height);
+        let usedWidth = width * scale;
+        let usedHeight = height * scale;
+        if (style.width) {
+          usedWidth = Math.min(limitWidth, parseFloat(style.width));
+          usedHeight = Math.min(limitHeight, (usedWidth * height) / width);
+        }
+        if (style.height) {
+          usedHeight = Math.min(limitHeight, parseFloat(style.height));
+          if (!style.width) usedWidth = Math.min(limitWidth, (usedHeight * width) / height);
+        }
+        return { maxWidth: '100%', maxHeight, width: `${usedWidth}px`, height: `${usedHeight}px` };
+      },
+    };
+    const restore = pinIntrinsicCanvasSize(canvas);
+    expect(canvas.style).toEqual(axis === 'width' ? { width: '300px', height: '' } : { width: '', height: '150px' });
+    canvas.width = 400;
+    canvas.height = 200;
+    expect(window.getComputedStyle(canvas)).toMatchObject({ width: '200px', height: '100px' });
+    limitWidth = 600;
+    limitHeight = 400;
+    expect(window.getComputedStyle(canvas)).toMatchObject({ width: '300px', height: '150px' });
+    restore();
+    expect(canvas.style).toEqual({ width: '', height: '' });
     expect([canvas.width, canvas.height]).toEqual([300, 150]);
   } finally {
     if (previous === undefined) delete globalThis.window;
