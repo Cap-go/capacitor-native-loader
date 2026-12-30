@@ -135,15 +135,21 @@ export function pinIntrinsicCanvasSize(
     };
     update();
   } else if (reconcileLimits) {
+    const explicit =
+      aspectRatio && !aspectRatio.startsWith('auto') ? aspectRatio.split('/').map(parseFloat) : undefined;
+    const ratio = explicit ? explicit[0] / (explicit[1] ?? 1) : width / height;
+    const insetX = explicit ? 0 : x;
+    const insetY = explicit ? 0 : y;
+    const ledHeight = explicit ? `${(width + x) / ratio}px` : naturalHeight;
     update = () => {
       // Start width-led. A clipped height means the other maximum now binds.
       style.width = pinnedWidth = naturalWidth;
       style.height = pinnedHeight = 'auto';
       const box = window.getComputedStyle(canvas);
-      const h = parseFloat(box.height) - y;
-      if (h > 0 && (parseFloat(box.width) - x) / h > (width / height) * 1.01) {
+      const h = parseFloat(box.height) - insetY;
+      if (h > 0 && (parseFloat(box.width) - insetX) / h > ratio * 1.01) {
         style.width = pinnedWidth = 'auto';
-        style.height = pinnedHeight = naturalHeight;
+        style.height = pinnedHeight = ledHeight;
       }
     };
     update();

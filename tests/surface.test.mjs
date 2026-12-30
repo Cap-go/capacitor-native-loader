@@ -242,6 +242,47 @@ test('a capped border-box preserves padding as the parent shrinks and grows', ()
   }
 });
 
+test.each([
+  ['3 / 1', 'maxWidth', 500, 300, 100],
+  ['1 / 2', 'maxHeight', 400, 200, 400],
+  ['1 / 1', 'maxHeight', 160, 160, 160],
+])('stylesheet ratio %s respects %s at %ipx', (aspectRatio, cap, limit, expectedWidth, expectedHeight) => {
+  const previous = globalThis.window;
+  const canvas = new TestCanvas();
+  canvas.style = { width: '', height: '', aspectRatio: '' };
+  const [a, b] = aspectRatio.split('/').map(Number);
+  const ratio = a / b;
+  let bound = limit;
+  try {
+    globalThis.window = {
+      getComputedStyle: ({ width, style }) => {
+        const w = parseFloat(style.width);
+        const h = parseFloat(style.height);
+        const maxWidth = cap === 'maxWidth' ? bound : Infinity;
+        const maxHeight = cap === 'maxHeight' ? bound : Infinity;
+        const autoWidth = h ? Math.min(h, maxHeight) * ratio : Math.min(width, maxHeight * ratio);
+        const usedWidth = Math.min(maxWidth, w || autoWidth);
+        const usedHeight = Math.min(maxHeight, h || usedWidth / ratio);
+        return { aspectRatio, [cap]: '100%', width: `${usedWidth}px`, height: `${usedHeight}px` };
+      },
+    };
+    const pin = pinIntrinsicCanvasSize(canvas);
+    canvas.width = expectedWidth * 2;
+    canvas.height = expectedHeight * 2;
+    pin.update();
+    expect(window.getComputedStyle(canvas)).toMatchObject({
+      width: `${expectedWidth}px`,
+      height: `${expectedHeight}px`,
+    });
+    bound = 800;
+    pin.update();
+    expect(window.getComputedStyle(canvas)).toMatchObject({ width: '300px', height: `${300 / ratio}px` });
+    pin.restore();
+  } finally {
+    globalThis.window = previous;
+  }
+});
+
 test('a capped border-box respects a square stylesheet aspect-ratio', () => {
   const previous = globalThis.window;
   const canvas = new TestCanvas();
