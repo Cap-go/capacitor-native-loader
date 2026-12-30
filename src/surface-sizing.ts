@@ -62,10 +62,17 @@ export function pinIntrinsicCanvasSize(
   const inlineRatio = style.aspectRatio;
   let pinnedRatio = '';
   let update: (() => void) | undefined;
-  if (constrained && pinnedWidth && pinnedHeight && width > 0 && height > 0) {
-    if (!aspectRatio || aspectRatio === 'auto') {
-      pinnedRatio = style.aspectRatio = `${width} / ${height}`;
-    }
+  const reconcileLimits = constrained && pinnedWidth && pinnedHeight && width > 0 && height > 0;
+  // Responsive auto axes otherwise inherit every rounding error from the resized bitmap.
+  if (
+    (reconcileLimits || (!pinnedWidth && !pinnedHeight)) &&
+    width > 0 &&
+    height > 0 &&
+    (!aspectRatio || aspectRatio.startsWith('auto'))
+  ) {
+    pinnedRatio = style.aspectRatio = `${width} / ${height}`;
+  }
+  if (reconcileLimits) {
     update = () => {
       // Start width-led. A clipped height means the other maximum now binds.
       style.width = pinnedWidth = `${width}px`;

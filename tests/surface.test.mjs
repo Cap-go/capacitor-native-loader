@@ -134,10 +134,65 @@ class TestCanvas {
   }
 }
 
+test('web pins Chromium’s automatic intrinsic ratio until stop', () => {
+  const previous = globalThis.window;
+  const canvas = new TestCanvas();
+  canvas.style = { width: '', height: '', aspectRatio: '' };
+  try {
+    globalThis.window = {
+      getComputedStyle: ({ width, height }) => ({
+        aspectRatio: 'auto 300 / 150',
+        maxWidth: '100%',
+        width: `${width}px`,
+        height: `${height}px`,
+      }),
+    };
+    const renderer = new WebLoaderSurfaceRenderer(canvas, { alpha: true, state: {} });
+    renderer.syncCanvasSize();
+    expect(canvas.style.aspectRatio).toBe('300 / 150');
+    renderer.stop();
+    expect(canvas.style.aspectRatio).toBe('');
+  } finally {
+    if (previous === undefined) delete globalThis.window;
+    else globalThis.window = previous;
+  }
+});
+
+test('web scales a tiny responsive bitmap proportionally before expanding at DPR 2', () => {
+  const previous = globalThis.window;
+  const canvas = new TestCanvas();
+  canvas.style = { width: '100%', height: 'auto', aspectRatio: '' };
+  let container = 20;
+  try {
+    globalThis.window = {
+      devicePixelRatio: 2,
+      getComputedStyle: ({ width, height, style }) => ({
+        aspectRatio: style.aspectRatio || 'auto 300 / 150',
+        width: `${container}px`,
+        height: `${style.aspectRatio === '300 / 150' ? container / 2 : (container * height) / width}px`,
+      }),
+    };
+    const renderer = new WebLoaderSurfaceRenderer(canvas, { alpha: true, state: {} });
+    renderer.syncCanvasSize();
+    expect([canvas.width, canvas.height]).toEqual([128, 64]);
+    expect(window.getComputedStyle(canvas)).toMatchObject({ width: '20px', height: '10px' });
+    container = 300;
+    renderer.syncCanvasSize();
+    expect([canvas.width, canvas.height]).toEqual([600, 300]);
+    expect(window.getComputedStyle(canvas)).toMatchObject({ width: '300px', height: '150px' });
+    renderer.stop();
+    expect(canvas.style).toEqual({ width: '100%', height: 'auto', aspectRatio: '' });
+  } finally {
+    if (previous === undefined) delete globalThis.window;
+    else globalThis.window = previous;
+  }
+});
+
 test('web preserves stylesheet width and auto height after DPR 2 bitmap rounding', () => {
   const previous = globalThis.window;
   const canvas = new TestCanvas();
   canvas.style = { width: '', height: '' };
+  canvas.style.aspectRatio = '';
   let container = 333;
   try {
     globalThis.window = {
@@ -154,8 +209,9 @@ test('web preserves stylesheet width and auto height after DPR 2 bitmap rounding
     renderer.syncCanvasSize();
     expect([canvas.width, canvas.height]).toEqual([444, 222]);
     expect(window.getComputedStyle(canvas).height).toBe('111px');
-    expect(canvas.style).toEqual({ width: '', height: '' });
+    expect(canvas.style.aspectRatio).toBe('300 / 150');
     renderer.stop();
+    expect(canvas.style).toEqual({ width: '', height: '', aspectRatio: '' });
     expect([canvas.width, canvas.height]).toEqual([300, 150]);
   } finally {
     if (previous === undefined) delete globalThis.window;

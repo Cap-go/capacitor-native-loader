@@ -221,8 +221,11 @@ export class WebLoaderSurfaceRenderer {
         parseFloat(layout.borderBottomWidth);
     }
     if (!(cssWidth > 0 && cssHeight > 0)) return;
-    const nextWidth = Math.max(64, Math.round((cssWidth * dpr) / 2) * 2);
-    const nextHeight = Math.max(64, Math.round((cssHeight * dpr) / 2) * 2);
+    // Scale before rounding, limiting extra allocation for extremely thin surfaces.
+    const minScale = 64 / Math.min(cssWidth, cssHeight);
+    const scale = Math.max(dpr, Math.min(minScale, 8192 / Math.max(cssWidth, cssHeight)));
+    const nextWidth = Math.max(64, Math.round((cssWidth * scale) / 2) * 2);
+    const nextHeight = Math.max(64, Math.round((cssHeight * scale) / 2) * 2);
     if (this.canvas.width !== nextWidth || this.canvas.height !== nextHeight) {
       this.canvas.width = nextWidth;
       this.canvas.height = nextHeight;
