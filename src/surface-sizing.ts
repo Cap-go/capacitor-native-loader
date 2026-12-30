@@ -1,3 +1,12 @@
+export function canvasInsets(layout: CSSStyleDeclaration): { x: number; y: number } {
+  if (layout.boxSizing !== 'border-box') return { x: 0, y: 0 };
+  const px = (value: string) => parseFloat(value) || 0;
+  return {
+    x: px(layout.paddingLeft) + px(layout.paddingRight) + px(layout.borderLeftWidth) + px(layout.borderRightWidth),
+    y: px(layout.paddingTop) + px(layout.paddingBottom) + px(layout.borderTopWidth) + px(layout.borderBottomWidth),
+  };
+}
+
 export function pinIntrinsicCanvasSize(
   canvas: HTMLCanvasElement,
 ): { update?: () => void; restore: () => void } | undefined {
@@ -22,19 +31,27 @@ export function pinIntrinsicCanvasSize(
     else canvas.setAttribute('height', originalHeight);
   };
 
-  // Probe before transfer or DPR rounding. Doubling preserves the ratio for odd dimensions too.
+  const { x, y } = canvasInsets(computed);
+  const naturalWidth = `${width + x}px`;
+  const naturalHeight = `${height + y}px`;
+  // Grow past CSS minimums without changing the intrinsic ratio, even for odd dimensions.
+  const scale = Math.max(
+    2,
+    width > 0 ? Math.ceil(((parseFloat(computedWidth) || 0) - x) / width) * 2 : 0,
+    height > 0 ? Math.ceil(((parseFloat(computedHeight) || 0) - y) / height) * 2 : 0,
+  );
   const hiddenIntrinsic = computedWidth === 'auto' && computedHeight === 'auto';
   let pinnedWidth = '';
   let pinnedHeight = '';
   try {
-    canvas.width = width * 2;
-    canvas.height = height * 2;
+    canvas.width = width * scale;
+    canvas.height = height * scale;
     const grown = window.getComputedStyle(canvas);
     if (autoWidth && (hiddenIntrinsic || grown.width !== computedWidth)) {
-      pinnedWidth = computedWidth === 'auto' ? `${width}px` : computedWidth;
+      pinnedWidth = computedWidth === 'auto' ? naturalWidth : computedWidth;
     }
     if (autoHeight && (hiddenIntrinsic || grown.height !== computedHeight)) {
-      pinnedHeight = computedHeight === 'auto' ? `${height}px` : computedHeight;
+      pinnedHeight = computedHeight === 'auto' ? naturalHeight : computedHeight;
     }
 
     // Either maximum can mask growth on both axes. Probe below the cap.
@@ -43,12 +60,12 @@ export function pinIntrinsicCanvasSize(
     if (constrained && autoWidth && !pinnedWidth && height > 0) {
       canvas.width = Math.max(1, Math.ceil(width / height));
       canvas.height = 1;
-      if (parseFloat(window.getComputedStyle(canvas).width) < parseFloat(computedWidth)) pinnedWidth = `${width}px`;
+      if (parseFloat(window.getComputedStyle(canvas).width) < parseFloat(computedWidth)) pinnedWidth = naturalWidth;
     }
     if (constrained && autoHeight && !pinnedHeight && width > 0) {
       canvas.width = 1;
       canvas.height = Math.max(1, Math.ceil(height / width));
-      if (parseFloat(window.getComputedStyle(canvas).height) < parseFloat(computedHeight)) pinnedHeight = `${height}px`;
+      if (parseFloat(window.getComputedStyle(canvas).height) < parseFloat(computedHeight)) pinnedHeight = naturalHeight;
     }
   } finally {
     restoreBitmap();
@@ -59,21 +76,11 @@ export function pinIntrinsicCanvasSize(
   let update: (() => void) | undefined;
   const reconcileLimits = constrained && pinnedWidth && pinnedHeight && width > 0 && height > 0;
   // An explicit ratio sizes the border box, while the intrinsic ratio sizes only its content.
-  const hasBorderBoxInsets =
-    computed.boxSizing === 'border-box' &&
-    [
-      computed.paddingLeft,
-      computed.paddingRight,
-      computed.paddingTop,
-      computed.paddingBottom,
-      computed.borderLeftWidth,
-      computed.borderRightWidth,
-      computed.borderTopWidth,
-      computed.borderBottomWidth,
-    ].some((value) => parseFloat(value) > 0);
   // Responsive auto axes otherwise inherit every rounding error from the resized bitmap.
   if (
-    (reconcileLimits || (!pinnedWidth && !pinnedHeight && !hasBorderBoxInsets)) &&
+    x === 0 &&
+    y === 0 &&
+    (reconcileLimits || (!pinnedWidth && !pinnedHeight)) &&
     width > 0 &&
     height > 0 &&
     (!aspectRatio || aspectRatio.startsWith('auto'))
@@ -83,13 +90,13 @@ export function pinIntrinsicCanvasSize(
   if (reconcileLimits) {
     update = () => {
       // Start width-led. A clipped height means the other maximum now binds.
-      style.width = pinnedWidth = `${width}px`;
+      style.width = pinnedWidth = naturalWidth;
       style.height = pinnedHeight = 'auto';
       const box = window.getComputedStyle(canvas);
-      const h = parseFloat(box.height);
-      if (h > 0 && parseFloat(box.width) / h > (width / height) * 1.01) {
+      const h = parseFloat(box.height) - y;
+      if (h > 0 && (parseFloat(box.width) - x) / h > (width / height) * 1.01) {
         style.width = pinnedWidth = 'auto';
-        style.height = pinnedHeight = `${height}px`;
+        style.height = pinnedHeight = naturalHeight;
       }
     };
     update();

@@ -1,7 +1,7 @@
 import type { SurfaceTelemetry } from '@capgo/capacitor-native-surface';
 
 import type { NativeLoaderSurfaceStyle, NativeLoaderSurfaceUpdateOptions } from './definitions.js';
-import { observeCanvasSize, pinIntrinsicCanvasSize } from './surface-sizing.js';
+import { canvasInsets, observeCanvasSize, pinIntrinsicCanvasSize } from './surface-sizing.js';
 
 interface RgbaColor {
   r: number;
@@ -165,12 +165,16 @@ export class WebLoaderSurfaceRenderer {
   public start(autoResize = true): void {
     if (this.running) return;
     this.running = true;
-    this.syncCanvasSize();
+    const resize = () => {
+      this.syncCanvasSize();
+      this.renderFrame();
+    };
+    resize();
     this.lastFrameMs = performance.now();
     this.lastStatsMs = this.lastFrameMs;
 
     if (autoResize) {
-      this.disconnectResize = observeCanvasSize(this.canvas, () => this.syncCanvasSize(), !!this.sizePin?.update);
+      this.disconnectResize = observeCanvasSize(this.canvas, resize, !!this.sizePin?.update);
     }
 
     const tick = (now: number) => {
@@ -222,16 +226,9 @@ export class WebLoaderSurfaceRenderer {
         const autoAxis = !style.width || style.width === 'auto' || !style.height || style.height === 'auto';
         if (autoAxis && width > 0 && height > 0) this.intrinsicBitmap = { width, height };
       }
-      cssWidth -=
-        parseFloat(layout.paddingLeft) +
-        parseFloat(layout.paddingRight) +
-        parseFloat(layout.borderLeftWidth) +
-        parseFloat(layout.borderRightWidth);
-      cssHeight -=
-        parseFloat(layout.paddingTop) +
-        parseFloat(layout.paddingBottom) +
-        parseFloat(layout.borderTopWidth) +
-        parseFloat(layout.borderBottomWidth);
+      const { x, y } = canvasInsets(layout);
+      cssWidth -= x;
+      cssHeight -= y;
     }
     if (!(cssWidth > 0 && cssHeight > 0)) return;
     // Scale before rounding, limiting extra allocation for extremely thin surfaces.

@@ -183,6 +183,98 @@ test.each([
   }
 });
 
+test.each(['width', 'height'])('min-%s cannot mask intrinsic growth at DPR 2', (axis) => {
+  const previous = globalThis.window;
+  const canvas = new TestCanvas();
+  canvas.style = { width: '', height: '' };
+  try {
+    globalThis.window = {
+      devicePixelRatio: 2,
+      getComputedStyle: ({ width, height, style }) => {
+        const scale = Math.max(1, axis === 'width' ? 600 / width : 300 / height);
+        return { width: style.width || `${width * scale}px`, height: style.height || `${height * scale}px` };
+      },
+    };
+    const renderer = new WebLoaderSurfaceRenderer(canvas, { alpha: true, state: {} });
+    for (let i = 0; i < 5; i++) {
+      renderer.syncCanvasSize();
+      expect([canvas.width, canvas.height]).toEqual([1200, 600]);
+    }
+    renderer.stop();
+  } finally {
+    globalThis.window = previous;
+  }
+});
+
+test('a capped border-box preserves padding as the parent shrinks and grows', () => {
+  const previous = globalThis.window;
+  const canvas = new TestCanvas();
+  canvas.style = { width: '', height: '', aspectRatio: '' };
+  let limit = 800;
+  try {
+    globalThis.window = {
+      devicePixelRatio: 2,
+      getComputedStyle: ({ width, height, style }) => {
+        const outer = Math.min(limit, parseFloat(style.width) || width + 20);
+        return {
+          boxSizing: 'border-box',
+          maxWidth: '100%',
+          paddingLeft: '10px',
+          paddingRight: '10px',
+          paddingTop: '10px',
+          paddingBottom: '10px',
+          width: `${outer}px`,
+          height: `${((outer - 20) * height) / width + 20}px`,
+        };
+      },
+    };
+    const renderer = new WebLoaderSurfaceRenderer(canvas, { alpha: true, state: {} });
+    for (limit of [800, 220, 800]) {
+      renderer.syncCanvasSize();
+      const outer = Math.min(limit, 320);
+      expect(canvas.style.aspectRatio).toBe('');
+      expect(window.getComputedStyle(canvas)).toMatchObject({ width: `${outer}px`, height: `${outer / 2 + 10}px` });
+      expect([canvas.width, canvas.height]).toEqual([(outer - 20) * 2, outer - 20]);
+    }
+    renderer.stop();
+  } finally {
+    globalThis.window = previous;
+  }
+});
+
+test('start and resize draw the synced bitmap before the next animation tick', () => {
+  const { window, requestAnimationFrame, cancelAnimationFrame, ResizeObserver } = globalThis;
+  const canvas = new TestCanvas();
+  canvas.style = { width: '100%', height: '100%' };
+  const frames = [];
+  let schedule;
+  let width = 300;
+  try {
+    globalThis.window = { getComputedStyle: () => ({ width: `${width}px`, height: '150px' }) };
+    globalThis.ResizeObserver = class {
+      constructor(callback) {
+        schedule = callback;
+      }
+      observe() {}
+      disconnect() {}
+    };
+    globalThis.requestAnimationFrame = (callback) => frames.push(callback);
+    globalThis.cancelAnimationFrame = () => {};
+    const renderer = new WebLoaderSurfaceRenderer(canvas, { alpha: true, state: {} });
+    const draws = [];
+    renderer.renderFrame = () => draws.push(canvas.width);
+    renderer.start();
+    expect(draws).toEqual([300]);
+    width = 400;
+    schedule();
+    frames.pop()();
+    expect(draws).toEqual([300, 400]);
+    renderer.stop();
+  } finally {
+    Object.assign(globalThis, { window, requestAnimationFrame, cancelAnimationFrame, ResizeObserver });
+  }
+});
+
 test('web resizes a bordered responsive canvas without accumulating rounding drift at DPR 1', () => {
   const previous = globalThis.window;
   const canvas = new TestCanvas();
