@@ -242,6 +242,69 @@ test('a capped border-box preserves padding as the parent shrinks and grows', ()
   }
 });
 
+test.each([0, 120, 360])('capped native border-box ignores bitmap changes with min-width %ipx', (minimum) => {
+  const previous = globalThis.window;
+  const canvas = new TestCanvas();
+  canvas.style = {
+    width: '',
+    height: '',
+    aspectRatio: '',
+    maxWidth: '100%',
+    maxHeight: '100%',
+    get cssText() {
+      return JSON.stringify([this.maxWidth, this.maxHeight]);
+    },
+    set cssText(value) {
+      [this.maxWidth, this.maxHeight] = JSON.parse(value);
+    },
+  };
+  let limit = 100;
+  let heightLimit = 400;
+  try {
+    globalThis.window = {
+      getComputedStyle: ({ width, height, style }) => {
+        const cap = style.maxWidth === 'none' ? Infinity : limit;
+        const maxHeight = style.maxHeight === 'none' ? Infinity : heightLimit;
+        const outer = Math.max(minimum, Math.min(cap, parseFloat(style.width) || width + 20));
+        const tall = parseFloat(style.height) || ((outer - 20) * height) / width + 20;
+        return {
+          boxSizing: 'border-box',
+          maxWidth: style.maxWidth,
+          maxHeight: style.maxHeight,
+          paddingLeft: '10px',
+          paddingRight: '10px',
+          paddingTop: '10px',
+          paddingBottom: '10px',
+          width: `${outer}px`,
+          height: `${Math.min(maxHeight, tall)}px`,
+        };
+      },
+    };
+    const pin = pinIntrinsicCanvasSize(canvas);
+    for (limit of [100, 200, 600, 100]) {
+      const w = Math.max(minimum, Math.min(limit, 320));
+      const h = w / 2 + 10;
+      pin.update();
+      for (const dpr of [2, 3]) {
+        canvas.width = w * dpr;
+        canvas.height = h * dpr;
+        expect(canvas.style).toMatchObject({ width: `${w}px`, height: `${h}px` });
+        pin.update();
+        expect(canvas.style).toMatchObject({ width: `${w}px`, height: `${h}px` });
+      }
+    }
+    limit = 600;
+    heightLimit = 100;
+    pin.update();
+    expect(window.getComputedStyle(canvas)).toMatchObject({ width: `${Math.max(minimum, 180)}px`, height: '100px' });
+    pin.restore();
+    expect(canvas.style).toMatchObject({ width: '', height: '', maxWidth: '100%', maxHeight: '100%' });
+    expect([canvas.width, canvas.height]).toEqual([300, 150]);
+  } finally {
+    globalThis.window = previous;
+  }
+});
+
 test('start and resize draw the synced bitmap before the next animation tick', () => {
   const { window, requestAnimationFrame, cancelAnimationFrame, ResizeObserver } = globalThis;
   const canvas = new TestCanvas();

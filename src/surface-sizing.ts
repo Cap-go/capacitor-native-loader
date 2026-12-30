@@ -32,6 +32,7 @@ export function pinIntrinsicCanvasSize(
   };
 
   const { x, y } = canvasInsets(computed);
+  const cappedBorderBox = constrained && (x > 0 || y > 0) && autoWidth && autoHeight && width > 0 && height > 0;
   const naturalWidth = `${width + x}px`;
   const naturalHeight = `${height + y}px`;
   // Grow past CSS minimums without changing the intrinsic ratio, even for odd dimensions.
@@ -67,6 +68,25 @@ export function pinIntrinsicCanvasSize(
       canvas.height = Math.max(1, Math.ceil(height / width));
       if (parseFloat(window.getComputedStyle(canvas).height) < parseFloat(computedHeight)) pinnedHeight = naturalHeight;
     }
+    // A minimum at or above a maximum masks both probes. Check for intrinsic
+    // axes without the caps, while leaving stylesheet width and height in force.
+    if (cappedBorderBox && (!pinnedWidth || !pinnedHeight)) {
+      const css = style.cssText;
+      try {
+        style.maxWidth = style.maxHeight = 'none';
+        canvas.width = width * scale;
+        canvas.height = height * scale;
+        const { width: largeWidth, height: largeHeight } = window.getComputedStyle(canvas);
+        restoreBitmap();
+        const original = window.getComputedStyle(canvas);
+        if (largeWidth !== original.width && largeHeight !== original.height) {
+          pinnedWidth = naturalWidth;
+          pinnedHeight = naturalHeight;
+        }
+      } finally {
+        style.cssText = css;
+      }
+    }
   } finally {
     restoreBitmap();
   }
@@ -87,7 +107,27 @@ export function pinIntrinsicCanvasSize(
   ) {
     pinnedRatio = style.aspectRatio = `${width} / ${height}`;
   }
-  if (reconcileLimits) {
+  if (reconcileLimits && cappedBorderBox) {
+    update = () => {
+      // Let CSS clamp each natural axis independently, including percentage
+      // bounds and conflicting minimums. Only the content scales with the bitmap.
+      const box = window.getComputedStyle(canvas);
+      const { x, y } = canvasInsets(box);
+      style.width = `${width + x}px`;
+      style.height = `${height + y}px`;
+      const measured = window.getComputedStyle(canvas);
+      const sx = (parseFloat(measured.width) - x) / width;
+      const sy = (parseFloat(measured.height) - y) / height;
+      const shrink = Math.min(sx, sy);
+      const factor = shrink < 1 ? Math.max(0, shrink) : Math.max(sx, sy);
+      // CSS still enforces the opposite bound if the ratio cannot fit both.
+      style.width = `${width * factor + x}px`;
+      style.height = `${height * factor + y}px`;
+      pinnedWidth = style.width;
+      pinnedHeight = style.height;
+    };
+    update();
+  } else if (reconcileLimits) {
     update = () => {
       // Start width-led. A clipped height means the other maximum now binds.
       style.width = pinnedWidth = naturalWidth;
