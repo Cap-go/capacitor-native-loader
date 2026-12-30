@@ -110,9 +110,9 @@ data class NativeLoaderSurfaceState(
     }
 
     companion object {
-        val DEFAULT_ACCENT: Int = Color.rgb(56, 189, 248)
-        val DEFAULT_SECONDARY: Int = Color.rgb(139, 92, 246)
-        val DEFAULT_TEXT: Int = Color.argb(242, 255, 255, 255)
+        const val DEFAULT_ACCENT: Int = 0xFF38BDF8.toInt()
+        const val DEFAULT_SECONDARY: Int = 0xFF8B5CF6.toInt()
+        const val DEFAULT_TEXT: Int = 0xF2FFFFFF.toInt()
 
         fun fromOptions(options: Map<String, String>): NativeLoaderSurfaceState {
             return NativeLoaderSurfaceState().apply { apply(options) }
