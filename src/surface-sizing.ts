@@ -9,13 +9,8 @@ export function pinIntrinsicCanvasSize(
   const autoHeight = !inlineHeight || inlineHeight === 'auto';
   if (!autoWidth && !autoHeight) return;
 
-  const {
-    width: computedWidth,
-    height: computedHeight,
-    maxWidth,
-    maxHeight,
-    aspectRatio,
-  } = window.getComputedStyle(canvas);
+  const computed = window.getComputedStyle(canvas);
+  const { width: computedWidth, height: computedHeight, maxWidth, maxHeight, aspectRatio } = computed;
   const constrained = (maxWidth && maxWidth !== 'none') || (maxHeight && maxHeight !== 'none');
   const { width, height } = canvas;
   const originalWidth = canvas.getAttribute('width');
@@ -63,9 +58,22 @@ export function pinIntrinsicCanvasSize(
   let pinnedRatio = '';
   let update: (() => void) | undefined;
   const reconcileLimits = constrained && pinnedWidth && pinnedHeight && width > 0 && height > 0;
+  // An explicit ratio sizes the border box, while the intrinsic ratio sizes only its content.
+  const hasBorderBoxInsets =
+    computed.boxSizing === 'border-box' &&
+    [
+      computed.paddingLeft,
+      computed.paddingRight,
+      computed.paddingTop,
+      computed.paddingBottom,
+      computed.borderLeftWidth,
+      computed.borderRightWidth,
+      computed.borderTopWidth,
+      computed.borderBottomWidth,
+    ].some((value) => parseFloat(value) > 0);
   // Responsive auto axes otherwise inherit every rounding error from the resized bitmap.
   if (
-    (reconcileLimits || (!pinnedWidth && !pinnedHeight)) &&
+    (reconcileLimits || (!pinnedWidth && !pinnedHeight && !hasBorderBoxInsets)) &&
     width > 0 &&
     height > 0 &&
     (!aspectRatio || aspectRatio.startsWith('auto'))

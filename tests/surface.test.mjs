@@ -158,6 +158,31 @@ test('web pins Chromium’s automatic intrinsic ratio until stop', () => {
   }
 });
 
+test.each([
+  { padding: '10px', paddingLeft: '10px', paddingRight: '10px', paddingTop: '10px', paddingBottom: '10px' },
+  { borderBottomWidth: '1px' },
+])('responsive border-box canvas keeps its intrinsic content ratio with %j', (edges) => {
+  const previous = globalThis.window;
+  const canvas = new TestCanvas();
+  canvas.style = { width: '100%', height: 'auto', boxSizing: 'border-box', aspectRatio: '', ...edges };
+  try {
+    globalThis.window = {
+      getComputedStyle: () => ({
+        ...canvas.style,
+        aspectRatio: 'auto 300 / 150',
+        width: '333px',
+        height: edges.padding ? '176.5px' : '167.5px',
+      }),
+    };
+    const pins = pinIntrinsicCanvasSize(canvas);
+    expect(canvas.style.aspectRatio).toBe('');
+    pins.restore();
+  } finally {
+    if (previous === undefined) delete globalThis.window;
+    else globalThis.window = previous;
+  }
+});
+
 test('web scales a tiny responsive bitmap proportionally before expanding at DPR 2', () => {
   const previous = globalThis.window;
   const canvas = new TestCanvas();
