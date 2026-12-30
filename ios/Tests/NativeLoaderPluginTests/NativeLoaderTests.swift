@@ -1,5 +1,10 @@
 import UIKit
 import XCTest
+#if canImport(CapgoNativeSurfaceCore)
+import CapgoNativeSurfaceCore
+#elseif canImport(CapgoCapacitorNativeSurface)
+import CapgoCapacitorNativeSurface
+#endif
 @testable import NativeLoaderPlugin
 
 class NativeLoaderTests: XCTestCase {
@@ -60,5 +65,41 @@ class NativeLoaderTests: XCTestCase {
         XCTAssertFalse(loader.isTrackingWebViewLayout)
         // The WebView filled its superview, so it is restored to the current size, not the pre-fold frame.
         XCTAssertEqual(webView.frame, CGRect(x: 0, y: 0, width: 900, height: 600))
+    }
+
+    func testSurfaceStateParsingAndCommands() {
+        var state = NativeLoaderSurfaceState(options: [
+            "style": "ring",
+            "accentColor": "#38bdf8",
+            "secondaryColor": "#8b5cf6",
+            "text": "Loading",
+            "speed": "1.5",
+            "progress": "0.4"
+        ])
+        XCTAssertEqual(state.style, .ring)
+        XCTAssertEqual(state.text, "Loading")
+        XCTAssertEqual(state.speed, 1.5, accuracy: 0.001)
+        XCTAssertEqual(state.progress ?? -1, 0.4, accuracy: 0.001)
+
+        state.applyProgress("")
+        XCTAssertNil(state.progress)
+
+        #if canImport(CapgoNativeSurfaceCore) || canImport(CapgoCapacitorNativeSurface)
+        let producer = NativeLoaderSurfaceProducer()
+        XCTAssertEqual(producer.producerType, "native-loader")
+        let styleResult = producer.handleCommand("setStyle", payload: ["style": "bars", "text": "Syncing"])
+        XCTAssertEqual(styleResult?["ok"] as? Bool, true)
+        XCTAssertEqual(styleResult?["style"] as? String, "bars")
+
+        let progressResult = producer.handleCommand("setProgress", payload: ["progress": "0.75"])
+        XCTAssertEqual(progressResult?["ok"] as? Bool, true)
+        XCTAssertEqual(progressResult?["progress"] as? Double ?? -1, 0.75, accuracy: 0.001)
+
+        let clearResult = producer.handleCommand("setProgress", payload: ["progress": ""])
+        XCTAssertEqual(clearResult?["indeterminate"] as? Bool, true)
+
+        let viewProvider = NativeLoaderViewProvider()
+        XCTAssertEqual(viewProvider.viewType, "native-loader-view")
+        #endif
     }
 }

@@ -175,8 +175,8 @@ import Lottie
 
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         guard let scene = scenes.first(where: { $0.activationState == .foregroundActive })
-            ?? scenes.first(where: { $0.activationState == .foregroundInactive })
-            ?? scenes.first else {
+                ?? scenes.first(where: { $0.activationState == .foregroundInactive })
+                ?? scenes.first else {
             let fallback = NativeLoaderWindow(frame: UIScreen.main.bounds)
             overlayWindow = fallback
             return fallback

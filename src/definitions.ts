@@ -1,3 +1,5 @@
+import type { NativeSurfaceClientOptions, NativeViewPlacement } from '@capgo/capacitor-native-surface';
+
 /**
  * Built-in native loader renderer.
  *
@@ -476,4 +478,115 @@ export interface NativeLoaderPlugin {
    * Returns the platform implementation version marker.
    */
   getPluginVersion(): Promise<PluginVersionResult>;
+}
+
+/**
+ * Loader animation styles supported by embedded `NativeLoaderSurface`
+ * (Mode A `producer: 'native-loader'` and Mode B `viewType: 'native-loader-view'`).
+ */
+export type NativeLoaderSurfaceStyle =
+  | 'spinner'
+  | 'ring'
+  | 'pulse'
+  | 'dots'
+  | 'bars'
+  | 'orbit'
+  | 'wave'
+  | 'halo'
+  | 'siri';
+
+/**
+ * Rendering mode for `NativeLoaderSurface`.
+ *
+ * - `'canvas'` (default): Mode A GPU-to-Canvas hardware stream (`producer: 'native-loader'`) with stacked RGB+Alpha transparency.
+ * - `'native-view'`: Mode B real native view hosting (`viewType: 'native-loader-view'`) via `NativeViewController`.
+ */
+export type NativeLoaderSurfaceMode = 'canvas' | 'native-view';
+
+/**
+ * Mutable visual properties for an embedded `NativeLoaderSurface`.
+ */
+export interface NativeLoaderSurfaceStyleOptions {
+  /**
+   * Primary accent color (CSS hex, `rgb(...)`, or `rgba(...)`).
+   *
+   * @default '#38bdf8'
+   */
+  accentColor?: string;
+
+  /**
+   * Secondary gradient color (CSS hex, `rgb(...)`, or `rgba(...)`).
+   *
+   * @default '#8b5cf6'
+   */
+  secondaryColor?: string;
+
+  /**
+   * Optional caption text drawn below the animated loader.
+   */
+  text?: string;
+
+  /**
+   * Caption text color.
+   *
+   * @default 'rgba(255, 255, 255, 0.95)'
+   */
+  textColor?: string;
+
+  /**
+   * Optional rounded container fill color. Defaults to transparent so the loader floats over any DOM card or button.
+   */
+  backgroundColor?: string;
+
+  /**
+   * Stroke thickness in pixels for ring, pulse, orbit, wave, and halo styles.
+   */
+  thickness?: number;
+
+  /**
+   * Animation speed multiplier (`0.1` to `8`).
+   *
+   * @default 1
+   */
+  speed?: number;
+
+  /**
+   * Determinate progress from `0` to `1`, or `null` for indeterminate animation.
+   */
+  progress?: number | null;
+}
+
+/**
+ * Options passed to `NativeLoaderSurface.update()`.
+ */
+export interface NativeLoaderSurfaceUpdateOptions extends NativeLoaderSurfaceStyleOptions {
+  /**
+   * Embedded loader animation style.
+   */
+  style?: NativeLoaderSurfaceStyle;
+}
+
+/**
+ * Configuration options for `NativeLoaderSurface`.
+ */
+export interface NativeLoaderSurfaceOptions
+  extends Omit<NativeSurfaceClientOptions, 'producer'>, NativeLoaderSurfaceUpdateOptions {
+  /**
+   * Rendering mode: `'canvas'` (Mode A, default) or `'native-view'` (Mode B).
+   *
+   * @default 'canvas'
+   */
+  mode?: NativeLoaderSurfaceMode;
+
+  /**
+   * Mode B placement strategy when `mode` is `'native-view'`.
+   *
+   * @default 'same-layer'
+   */
+  placement?: NativeViewPlacement;
+
+  /**
+   * Optional scroll container element for Mode B `'same-layer'` attachment.
+   */
+  scrollContainer?: HTMLElement | null;
 }

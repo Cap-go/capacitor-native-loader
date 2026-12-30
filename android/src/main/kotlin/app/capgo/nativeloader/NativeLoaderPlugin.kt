@@ -1,5 +1,7 @@
 package app.capgo.nativeloader
 
+import app.capgo.nativesurface.core.NativeSurfaceManager
+import app.capgo.nativesurface.core.NativeSurfaceRegistry
 import com.getcapacitor.JSArray
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
@@ -12,6 +14,13 @@ import org.json.JSONObject
 @CapacitorPlugin(name = "NativeLoader")
 class NativeLoaderPlugin : Plugin() {
     private val pluginVersion = "9.0.4"
+
+    override fun load() {
+        super.load()
+        context?.applicationContext?.let { NativeSurfaceManager.setApplicationContext(it) }
+        NativeSurfaceRegistry.registerProducer("native-loader") { NativeLoaderSurfaceProducer() }
+        NativeSurfaceRegistry.registerViewProvider(NativeLoaderViewProvider())
+    }
 
     @PluginMethod
     fun configure(call: PluginCall) {

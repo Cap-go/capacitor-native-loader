@@ -14,5 +14,6 @@ Pod::Spec.new do |s|
   s.ios.deployment_target = '16.0'
   s.dependency 'Capacitor'
   s.dependency 'lottie-ios', '~> 4.6'
+  s.dependency 'CapgoCapacitorNativeSurface'
   s.swift_version = '5.1'
 end

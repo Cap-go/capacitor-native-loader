@@ -185,6 +185,53 @@ await NativeLoader.show({
 });
 ```
 
+## Embedded DOM Loaders (`@capgo/capacitor-native-surface`)
+
+Embed 60fps native animated loaders directly inside any DOM card, button, or skeleton container without blocking fullscreen overlays.
+
+### Mode A: GPU-to-Canvas Transparent Loader (`producer: 'native-loader'`)
+
+Streams native frames with stacked RGB+Alpha transparency (`alpha: true` by default) directly into a `<canvas>`, with a Canvas2D fallback on web:
+
+```typescript
+import { NativeLoaderSurface } from '@capgo/capacitor-native-loader';
+
+const canvas = document.querySelector<HTMLCanvasElement>('#card-loader')!;
+const loader = new NativeLoaderSurface(canvas, {
+  style: 'ring', // 'spinner' | 'ring' | 'pulse' | 'dots' | 'bars' | 'orbit' | 'wave' | 'halo' | 'siri'
+  accentColor: '#38bdf8',
+  secondaryColor: '#8b5cf6',
+  text: 'Syncing...',
+  alpha: true,
+});
+
+await loader.start();
+await loader.setProgress(0.65);
+await loader.setStyle('bars', { text: 'Uploading...' });
+await loader.setProgress(null); // back to indeterminate
+await loader.stop();
+```
+
+### Mode B: Native View Embedding (`viewType: 'native-loader-view'`)
+
+Mount a real native `UIView` / Android `View` inside any DOM container using `mode: 'native-view'`:
+
+```typescript
+import { NativeLoaderSurface } from '@capgo/capacitor-native-loader';
+
+const slot = document.querySelector<HTMLElement>('#button-loader')!;
+const loader = new NativeLoaderSurface(slot, {
+  mode: 'native-view',
+  placement: 'same-layer',
+  style: 'spinner',
+  accentColor: '#ffffff',
+});
+
+await loader.start();
+// Later:
+await loader.stop();
+```
+
 ## Native Calls
 
 Swift:
@@ -566,11 +613,11 @@ Current loader state.
 
 #### PluginVersionResult
 
-Plugin version payload.
+Plugin version response payload.
 
-| Prop          | Type                | Description                                                 |
-| ------------- | ------------------- | ----------------------------------------------------------- |
-| **`version`** | <code>string</code> | Version identifier returned by the platform implementation. |
+| Prop          | Type                | Description                               |
+| ------------- | ------------------- | ----------------------------------------- |
+| **`version`** | <code>string</code> | Native/web implementation version string. |
 
 
 ### Type Aliases
