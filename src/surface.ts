@@ -34,11 +34,13 @@ function pinIntrinsicCanvasSize(canvas: HTMLCanvasElement): (() => void) | undef
   };
 
   // Probe before the client observes or transfers the canvas. Leave stylesheet-sized axes responsive.
-  canvas.width = Math.floor(canvas.width / 2);
-  canvas.height = Math.floor(canvas.height / 2);
+  // Doubling preserves the aspect ratio even for odd bitmap dimensions.
+  canvas.width *= 2;
+  canvas.height *= 2;
   const resized = window.getComputedStyle(canvas);
-  const pinWidth = autoWidth && (computedWidth === 'auto' || resized.width !== computedWidth);
-  const pinHeight = autoHeight && (computedHeight === 'auto' || resized.height !== computedHeight);
+  const hiddenIntrinsic = computedWidth === 'auto' && computedHeight === 'auto';
+  const pinWidth = autoWidth && (hiddenIntrinsic || resized.width !== computedWidth);
+  const pinHeight = autoHeight && (hiddenIntrinsic || resized.height !== computedHeight);
   restoreBitmap();
   if (!pinWidth && !pinHeight) return;
   // Hidden canvases can report auto throughout the probe. Use the restored intrinsic size.

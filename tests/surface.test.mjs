@@ -121,6 +121,54 @@ test.each(['', 'auto'])('web canvas stabilizes at DPR 2 with inline sizing %j an
   }
 });
 
+class TestCanvas {
+  width = 300;
+  height = 150;
+  getAttribute(axis) {
+    return String(this[axis]);
+  }
+  setAttribute(axis, value) {
+    this[axis] = Number(value);
+  }
+}
+
+test.each([
+  ['none', 300],
+  ['block', 301],
+])('native canvas keeps auto height responsive from display %s with a %i×150 bitmap', async (display, width) => {
+  const previousCanvas = globalThis.HTMLCanvasElement;
+  const previousWindow = globalThis.window;
+  try {
+    globalThis.HTMLCanvasElement = TestCanvas;
+    let containerWidth = 600;
+    globalThis.window = {
+      getComputedStyle: ({ style, width, height }) => {
+        if (style.display === 'none') return { ...style };
+        return {
+          width: `${containerWidth}px`,
+          height: style.height === 'auto' ? `${(containerWidth * height) / width}px` : style.height,
+        };
+      },
+    };
+    const canvas = new HTMLCanvasElement();
+    canvas.width = width;
+    canvas.style = { width: '100%', height: 'auto', display };
+    const loader = new NativeLoaderSurface(canvas);
+    await loader.start();
+    canvas.style.display = 'block';
+    for (containerWidth of [600, 300]) {
+      expect(parseFloat(window.getComputedStyle(canvas).height)).toBeCloseTo((containerWidth * 150) / width);
+    }
+    expect(canvas.style.height).toBe('auto');
+    await loader.stop();
+  } finally {
+    if (previousCanvas === undefined) delete globalThis.HTMLCanvasElement;
+    else globalThis.HTMLCanvasElement = previousCanvas;
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  }
+});
+
 test.each([
   ['block', ''],
   ['none', ''],
@@ -129,17 +177,7 @@ test.each([
   const previousCanvas = globalThis.HTMLCanvasElement;
   const previousWindow = globalThis.window;
   try {
-    globalThis.HTMLCanvasElement = class {
-      width = 300;
-      height = 150;
-      style = { width: size, height: size, display };
-      getAttribute(axis) {
-        return String(this[axis]);
-      }
-      setAttribute(axis, value) {
-        this[axis] = Number(value);
-      }
-    };
+    globalThis.HTMLCanvasElement = TestCanvas;
     const computedSize = (canvas, axis) => {
       const inline = canvas.style[axis];
       if (inline && inline !== 'auto') return inline;
@@ -153,6 +191,7 @@ test.each([
       }),
     };
     const canvas = new HTMLCanvasElement();
+    canvas.style = { width: size, height: size, display };
     const loader = new NativeLoaderSurface(canvas);
     for (let cycle = 0; cycle < 2; cycle++) {
       canvas.style.display = display;
