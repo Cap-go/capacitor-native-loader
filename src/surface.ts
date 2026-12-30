@@ -56,6 +56,7 @@ export class NativeLoaderSurface {
   private ownedWebCanvas: HTMLCanvasElement | null = null;
   private operations = Promise.resolve();
   private generation = 0;
+  private viewStarted = false;
   private pendingRemount?: Promise<void>;
 
   private enqueue(operation: () => Promise<void>): Promise<void> {
@@ -141,6 +142,7 @@ export class NativeLoaderSurface {
         options: nativeOptions,
       });
       await this.viewController.mount();
+      if (generation === this.generation) this.viewStarted = true;
       return;
     }
 
@@ -166,6 +168,7 @@ export class NativeLoaderSurface {
    */
   public async stop(): Promise<void> {
     this.generation++;
+    this.viewStarted = false;
     this.pendingRemount = undefined;
     return this.enqueue(() => this.releaseBackend());
   }
@@ -227,13 +230,15 @@ export class NativeLoaderSurface {
    * Updates the animation speed multiplier (`0.1` to `8`).
    */
   public async setSpeed(speed: number): Promise<void> {
-    return this.update({ speed: Math.min(8, Math.max(0.1, Number.isFinite(speed) ? speed : 1)) });
+    return this.update({ speed });
   }
 
   /**
    * Applies multiple style, color, text, speed, or progress updates in one command.
    */
-  public async update(options: NativeLoaderSurfaceUpdateOptions): Promise<void> {
+  public async update(input: NativeLoaderSurfaceUpdateOptions): Promise<void> {
+    const options = { ...input };
+    if (Number.isNaN(options.speed)) delete options.speed;
     this.applyLocalState(options);
     const generation = this.generation;
     if (this.mode === 'native-view' && Capacitor.isNativePlatform()) {
@@ -241,7 +246,7 @@ export class NativeLoaderSurface {
       this.pendingRemount ??= this.enqueue(async () => {
         if (generation !== this.generation) return;
         this.pendingRemount = undefined;
-        if (!this.viewController) return;
+        if (!this.viewStarted) return;
         await this.releaseBackend();
         if (generation === this.generation) await this.startBackend(generation);
       });
@@ -277,7 +282,7 @@ export class NativeLoaderSurface {
     if (options.backgroundColor !== undefined) this.state.backgroundColor = options.backgroundColor;
     if (options.thickness !== undefined) this.state.thickness = options.thickness;
     if (options.speed !== undefined) {
-      this.state.speed = Math.min(8, Math.max(0.1, Number.isFinite(options.speed) ? options.speed : 1));
+      this.state.speed = Math.min(8, Math.max(0.1, options.speed));
     }
     if (options.progress !== undefined) {
       this.state.progress =

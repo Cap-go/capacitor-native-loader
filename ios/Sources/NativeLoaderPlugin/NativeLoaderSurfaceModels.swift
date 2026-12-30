@@ -180,7 +180,7 @@ public struct NativeLoaderSurfaceState {
         if let rawThickness = options["thickness"], let parsed = Double(rawThickness), parsed > 0 {
             thickness = CGFloat(parsed)
         }
-        if let rawSpeed = options["speed"], let parsed = Double(rawSpeed) {
+        if let rawSpeed = options["speed"], let parsed = Double(rawSpeed), !parsed.isNaN {
             speed = min(8.0, max(0.1, parsed))
         }
     }

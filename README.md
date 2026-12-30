@@ -83,7 +83,15 @@ npm install @capgo/capacitor-native-loader @capgo/capacitor-native-surface
 npx cap sync
 ```
 
-For embedded loaders, install both packages directly in your app before running `npx cap sync` so Capacitor registers native-surface. Fullscreen-only Android and CocoaPods apps can omit the second package. For CocoaPods apps using `NativeLoaderSurface`, `npx cap sync ios` adds the `CapgoCapacitorNativeSurface` pod from the directly installed package.
+For embedded loaders, install both packages directly in your app before running `npx cap sync` so Capacitor registers native-surface. Fullscreen-only Android and CocoaPods apps can omit the second package.
+
+**CocoaPods with embedded loaders** — Add this line inside the `App` target in `ios/App/Podfile`, immediately after the `capacitor_pods` call and outside the generated function.
+
+```ruby
+pod 'CapgoCapacitorNativeLoader/Surface', :path => '../../node_modules/@capgo/capacitor-native-loader'
+```
+
+Use the same path as the generated loader pod. Run `npx cap sync ios` again. The Surface subspec makes the native-surface module available to the loader so it registers both embedded modes. Fullscreen-only apps use the default Core subspec without Podfile changes.
 
 ## Usage
 

@@ -83,7 +83,7 @@ public final class NativeLoaderSurfaceProducer: NSObject, NativeSurfaceProducer 
     private func executePlaybackCommandLocked(_ command: String, payload: [String: String]) -> [String: Any]? {
         switch command {
         case "setSpeed":
-            if let rawSpeed = payload["speed"], let parsed = Double(rawSpeed) {
+            if let rawSpeed = payload["speed"], let parsed = Double(rawSpeed), !parsed.isNaN {
                 state.speed = min(8.0, max(0.1, parsed))
             }
             return ["ok": true, "speed": state.speed]
@@ -155,7 +155,7 @@ public final class NativeLoaderSurfaceProducer: NSObject, NativeSurfaceProducer 
     private func tickLocked() {
         guard !isStopped else { return }
         let now = CACurrentMediaTime()
-        let deltaSec = min(0.1, max(0.0, now - lastTickTime))
+        let deltaSec = max(0.0, now - lastTickTime)
         lastTickTime = now
         if state.isPlaying {
             elapsedTime += deltaSec * state.speed

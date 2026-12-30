@@ -1,5 +1,6 @@
 import { expect, mock, test } from 'bun:test';
 
+const sendCommand = mock(async () => ({}));
 const mount = mock(async () => {});
 const unmount = mock(async () => {});
 mock.module('@capacitor/core', () => ({ Capacitor: { isNativePlatform: () => true } }));
@@ -12,6 +13,7 @@ mock.module('@capgo/capacitor-native-surface', () => ({
     async start() {
       if (this.config.useWorker !== false) this.canvas.transferControlToOffscreen();
     }
+    sendCommand = sendCommand;
     async stop() {}
   },
   NativeViewController: class {
@@ -84,18 +86,31 @@ test('intrinsic canvas dimensions stabilize at 2x and transparent starts clear',
     height: 150,
     style: {},
     getBoundingClientRect() {
-      return {
-        width: parseFloat(this.style.width) || this.width,
-        height: parseFloat(this.style.height) || this.height,
-      };
+      return { width: this.width * 2, height: this.height * 2 };
     },
   };
   const renderer = new WebLoaderSurfaceRenderer(canvas, { alpha: true, state: { backgroundColor: 'transparent' } });
   const previous = globalThis.window;
   try {
-    globalThis.window = { devicePixelRatio: 2 };
+    globalThis.window = {
+      devicePixelRatio: 2,
+      getComputedStyle: (element) => ({
+        width: element.style.width || `${element.width + 12}px`,
+        height: element.style.height || `${element.height + 12}px`,
+        boxSizing: 'border-box',
+        paddingLeft: '5px',
+        paddingRight: '5px',
+        paddingTop: '5px',
+        paddingBottom: '5px',
+        borderLeftWidth: '1px',
+        borderRightWidth: '1px',
+        borderTopWidth: '1px',
+        borderBottomWidth: '1px',
+      }),
+    };
     for (let i = 0; i < 5; i++) renderer.syncCanvasSize();
     expect([canvas.width, canvas.height]).toEqual([600, 300]);
+    expect(canvas.style).toEqual({ width: '312px', height: '162px' });
     expect(renderer.state.backgroundColor).toBeUndefined();
   } finally {
     if (previous === undefined) delete globalThis.window;
@@ -116,6 +131,12 @@ test('canvas mode can restart on the same canvas unless worker transfer is reque
     const canvas = new HTMLCanvasElement();
     const loader = new NativeLoaderSurface(canvas);
     await loader.start();
+    const options = { style: 'dots' };
+    const pending = loader.update(options);
+    options.style = 'bars';
+    await pending;
+    expect(loader.style).toBe('dots');
+    expect(sendCommand).toHaveBeenLastCalledWith('update', { style: 'dots' });
     await loader.stop();
     await loader.start();
     await loader.stop();
@@ -150,4 +171,29 @@ test('native view bursts queue only one follow-up mount with the latest state', 
   expect(mount).toHaveBeenCalledTimes(2);
   expect(mount.mock.calls.at(-1)[0].options).toMatchObject({ progress: '1', text: 'Done' });
   await loader.stop();
+});
+
+test('a queued update retries a failed remount only while started', async () => {
+  const loader = new NativeLoaderSurface({}, { mode: 'native-view' });
+  mount.mockClear();
+  await loader.setText('Before');
+  expect(mount).not.toHaveBeenCalled();
+  await loader.start();
+  const entered = Promise.withResolvers();
+  const pending = Promise.withResolvers();
+  mount.mockImplementationOnce(() => {
+    entered.resolve();
+    return pending.promise;
+  });
+  const first = loader.setText('Starting');
+  await entered.promise;
+  const second = loader.setText('Done');
+  pending.reject(new Error('replacement failed'));
+  await expect(first).rejects.toThrow('replacement failed');
+  await second;
+  expect(mount).toHaveBeenCalledTimes(3);
+  expect(mount.mock.calls.at(-1)[0].options.text).toBe('Done');
+  await loader.stop();
+  await loader.setText('After');
+  expect(mount).toHaveBeenCalledTimes(3);
 });

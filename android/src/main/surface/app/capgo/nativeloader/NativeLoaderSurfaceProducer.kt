@@ -94,7 +94,7 @@ class NativeLoaderSurfaceProducer : NativeSurfaceProducer {
                     if (!running.get()) break
 
                     val nowNs = System.nanoTime()
-                    val deltaSec = ((nowNs - lastNs) / 1_000_000_000.0).coerceIn(0.0, 0.1)
+                    val deltaSec = ((nowNs - lastNs) / 1_000_000_000.0).coerceAtLeast(0.0)
                     lastNs = nowNs
                     deadline += frameIntervalNs
                     if (deadline <= nowNs) deadline = nowNs + frameIntervalNs
@@ -195,7 +195,7 @@ class NativeLoaderSurfaceProducer : NativeSurfaceProducer {
                     mapOf("ok" to true)
                 }
                 "setSpeed" -> {
-                    payload["speed"]?.toDoubleOrNull()?.let { state.speed = it.coerceIn(0.1, 8.0) }
+                    state.applySpeed(payload["speed"])
                     mapOf("ok" to true, "speed" to state.speed)
                 }
                 "update" -> {

@@ -71,11 +71,15 @@ data class NativeLoaderSurfaceState(
         }
         (options["text"] ?: options["message"])?.let { text = it }
         options["thickness"]?.toFloatOrNull()?.takeIf { it > 0f }?.let { thickness = it }
-        options["speed"]?.toDoubleOrNull()?.let { speed = it.coerceIn(0.1, 8.0) }
+        applySpeed(options["speed"])
         if (options.containsKey("progress")) {
             applyProgress(options["progress"])
         }
         options["playing"]?.let { isPlaying = it != "false" && it != "0" }
+    }
+
+    fun applySpeed(raw: String?) {
+        raw?.toDoubleOrNull()?.takeUnless { it.isNaN() }?.let { speed = it.coerceIn(0.1, 8.0) }
     }
 
     fun applyProgress(raw: String?) {

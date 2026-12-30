@@ -38,6 +38,17 @@ class NativeLoaderSurfaceUnitTest {
     }
 
     @Test
+    fun ignoresNaNSpeedAndClampsInfinity() {
+        val producer = NativeLoaderSurfaceProducer()
+        producer.handleCommand("setSpeed", mapOf("speed" to "2"))
+        producer.handleCommand("update", mapOf("speed" to "NaN"))
+        fun speed(value: String) = producer.handleCommand("setSpeed", mapOf("speed" to value))?.get("speed")
+        assertEquals(2.0, speed("NaN"))
+        assertEquals(8.0, speed("Infinity"))
+        assertEquals(0.1, speed("-Infinity"))
+    }
+
+    @Test
     fun exposesNativeViewProviderType() {
         val provider = NativeLoaderViewProvider()
         assertEquals("native-loader-view", provider.viewType)

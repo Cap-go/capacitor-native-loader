@@ -200,18 +200,35 @@ export class WebLoaderSurfaceRenderer {
 
   public syncCanvasSize(): void {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const rect = this.canvas.getBoundingClientRect();
-    if (!rect.width || !rect.height) return;
-    const { width: cssWidth, height: cssHeight } = rect;
+    // Computed dimensions exclude transforms and use the same box as inline CSS.
+    const layout = window.getComputedStyle(this.canvas);
+    const { width, height } = layout;
+    let cssWidth = parseFloat(width);
+    let cssHeight = parseFloat(height);
+    if (layout.boxSizing === 'border-box') {
+      cssWidth -=
+        parseFloat(layout.paddingLeft) +
+        parseFloat(layout.paddingRight) +
+        parseFloat(layout.borderLeftWidth) +
+        parseFloat(layout.borderRightWidth);
+      cssHeight -=
+        parseFloat(layout.paddingTop) +
+        parseFloat(layout.paddingBottom) +
+        parseFloat(layout.borderTopWidth) +
+        parseFloat(layout.borderBottomWidth);
+    }
+    if (!(cssWidth > 0 && cssHeight > 0)) return;
     const nextWidth = Math.max(64, Math.round((cssWidth * dpr) / 2) * 2);
     const nextHeight = Math.max(64, Math.round((cssHeight * dpr) / 2) * 2);
     if (this.canvas.width !== nextWidth || this.canvas.height !== nextHeight) {
       this.canvas.width = nextWidth;
       this.canvas.height = nextHeight;
       // Only pin axes whose layout follows the intrinsic bitmap dimensions.
-      const resized = this.canvas.getBoundingClientRect();
-      if (resized.width !== cssWidth && !this.canvas.style.width) this.canvas.style.width = `${cssWidth}px`;
-      if (resized.height !== cssHeight && !this.canvas.style.height) this.canvas.style.height = `${cssHeight}px`;
+      const resized = window.getComputedStyle(this.canvas);
+      const pinWidth = resized.width !== width && !this.canvas.style.width;
+      const pinHeight = resized.height !== height && !this.canvas.style.height;
+      if (pinWidth) this.canvas.style.width = width;
+      if (pinHeight) this.canvas.style.height = height;
     }
   }
 
@@ -228,7 +245,7 @@ export class WebLoaderSurfaceRenderer {
     }
     if (update.thickness !== undefined) this.state.thickness = update.thickness;
     if (update.speed !== undefined) {
-      this.state.speed = Math.min(8, Math.max(0.1, Number.isFinite(update.speed) ? update.speed : 1));
+      this.state.speed = Math.min(8, Math.max(0.1, Number.isNaN(update.speed) ? 1 : update.speed));
     }
     if (update.progress !== undefined) {
       this.state.progress =
