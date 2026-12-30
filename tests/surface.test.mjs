@@ -121,14 +121,18 @@ test.each(['', 'auto'])('web canvas stabilizes at DPR 2 with inline sizing %j an
   }
 });
 
-test('native canvas keeps its intrinsic layout across DPR 2 resize callbacks and restarts', async () => {
+test.each([
+  ['block', ''],
+  ['none', ''],
+  ['none', 'auto'],
+])('native canvas stays stable at DPR 2 across restarts from display %s and inline size %j', async (display, size) => {
   const previousCanvas = globalThis.HTMLCanvasElement;
   const previousWindow = globalThis.window;
   try {
     globalThis.HTMLCanvasElement = class {
       width = 300;
       height = 150;
-      style = { width: '', height: '' };
+      style = { width: size, height: size, display };
       getAttribute(axis) {
         return String(this[axis]);
       }
@@ -136,17 +140,24 @@ test('native canvas keeps its intrinsic layout across DPR 2 resize callbacks and
         this[axis] = Number(value);
       }
     };
+    const computedSize = (canvas, axis) => {
+      const inline = canvas.style[axis];
+      if (inline && inline !== 'auto') return inline;
+      return canvas.style.display === 'none' ? 'auto' : `${canvas[axis]}px`;
+    };
     globalThis.window = {
       devicePixelRatio: 2,
       getComputedStyle: (canvas) => ({
-        width: canvas.style.width || `${canvas.width}px`,
-        height: canvas.style.height || `${canvas.height}px`,
+        width: computedSize(canvas, 'width'),
+        height: computedSize(canvas, 'height'),
       }),
     };
     const canvas = new HTMLCanvasElement();
     const loader = new NativeLoaderSurface(canvas);
     for (let cycle = 0; cycle < 2; cycle++) {
+      canvas.style.display = display;
       startCanvas.mockImplementationOnce((target) => {
+        target.style.display = 'block';
         for (let i = 0; i < 5; i++) {
           const layout = window.getComputedStyle(target);
           target.width = parseFloat(layout.width) * window.devicePixelRatio;
@@ -155,9 +166,9 @@ test('native canvas keeps its intrinsic layout across DPR 2 resize callbacks and
       });
       await loader.start();
       expect([canvas.width, canvas.height]).toEqual([600, 300]);
-      expect(canvas.style).toEqual({ width: '300px', height: '150px' });
+      expect(canvas.style).toEqual({ width: '300px', height: '150px', display: 'block' });
       await loader.stop();
-      expect(canvas.style).toEqual({ width: '', height: '' });
+      expect(canvas.style).toEqual({ width: size, height: size, display: 'block' });
       expect([canvas.width, canvas.height]).toEqual([300, 150]);
     }
   } finally {

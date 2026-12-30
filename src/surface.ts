@@ -23,7 +23,7 @@ function pinIntrinsicCanvasSize(canvas: HTMLCanvasElement): (() => void) | undef
   const autoHeight = !inlineHeight || inlineHeight === 'auto';
   if (!autoWidth && !autoHeight) return;
 
-  const { width, height } = window.getComputedStyle(canvas);
+  const { width: computedWidth, height: computedHeight } = window.getComputedStyle(canvas);
   const originalWidth = canvas.getAttribute('width');
   const originalHeight = canvas.getAttribute('height');
   const restoreBitmap = () => {
@@ -37,10 +37,13 @@ function pinIntrinsicCanvasSize(canvas: HTMLCanvasElement): (() => void) | undef
   canvas.width = Math.floor(canvas.width / 2);
   canvas.height = Math.floor(canvas.height / 2);
   const resized = window.getComputedStyle(canvas);
-  const pinWidth = autoWidth && resized.width !== width;
-  const pinHeight = autoHeight && resized.height !== height;
+  const pinWidth = autoWidth && (computedWidth === 'auto' || resized.width !== computedWidth);
+  const pinHeight = autoHeight && (computedHeight === 'auto' || resized.height !== computedHeight);
   restoreBitmap();
   if (!pinWidth && !pinHeight) return;
+  // Hidden canvases can report auto throughout the probe. Use the restored intrinsic size.
+  const width = computedWidth === 'auto' ? `${canvas.width}px` : computedWidth;
+  const height = computedHeight === 'auto' ? `${canvas.height}px` : computedHeight;
   if (pinWidth) style.width = width;
   if (pinHeight) style.height = height;
 
