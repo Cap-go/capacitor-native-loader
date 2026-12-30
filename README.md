@@ -206,7 +206,10 @@ Streams native frames with stacked RGB+Alpha transparency (`alpha: true` by defa
 ```typescript
 import { NativeLoaderSurface } from '@capgo/capacitor-native-loader';
 
+// Set both CSS dimensions to control the layout independently of the high-DPI bitmap.
 const canvas = document.querySelector<HTMLCanvasElement>('#card-loader')!;
+canvas.style.width = '100%';
+canvas.style.height = '160px';
 const loader = new NativeLoaderSurface(canvas, {
   style: 'ring', // 'spinner' | 'ring' | 'pulse' | 'dots' | 'bars' | 'orbit' | 'wave' | 'halo' | 'siri'
   accentColor: '#38bdf8',

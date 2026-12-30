@@ -1,5 +1,6 @@
 import { expect, mock, test } from 'bun:test';
 
+const startCanvas = mock(() => {});
 const sendCommand = mock(async () => ({}));
 const mount = mock(async () => {});
 const unmount = mock(async () => {});
@@ -11,6 +12,7 @@ mock.module('@capgo/capacitor-native-surface', () => ({
       this.config = config;
     }
     async start() {
+      startCanvas(this.canvas);
       if (this.config.useWorker !== false) this.canvas.transferControlToOffscreen();
     }
     sendCommand = sendCommand;
@@ -115,6 +117,53 @@ test('intrinsic canvas dimensions stabilize at 2x and transparent starts clear',
   } finally {
     if (previous === undefined) delete globalThis.window;
     else globalThis.window = previous;
+  }
+});
+
+test('native canvas keeps its intrinsic layout across DPR 2 resize callbacks and restarts', async () => {
+  const previousCanvas = globalThis.HTMLCanvasElement;
+  const previousWindow = globalThis.window;
+  try {
+    globalThis.HTMLCanvasElement = class {
+      width = 300;
+      height = 150;
+      style = { width: '', height: '' };
+      getAttribute(axis) {
+        return String(this[axis]);
+      }
+      setAttribute(axis, value) {
+        this[axis] = Number(value);
+      }
+    };
+    globalThis.window = {
+      devicePixelRatio: 2,
+      getComputedStyle: (canvas) => ({
+        width: canvas.style.width || `${canvas.width}px`,
+        height: canvas.style.height || `${canvas.height}px`,
+      }),
+    };
+    const canvas = new HTMLCanvasElement();
+    const loader = new NativeLoaderSurface(canvas);
+    for (let cycle = 0; cycle < 2; cycle++) {
+      startCanvas.mockImplementationOnce((target) => {
+        for (let i = 0; i < 5; i++) {
+          const layout = window.getComputedStyle(target);
+          target.width = parseFloat(layout.width) * window.devicePixelRatio;
+          target.height = parseFloat(layout.height) * window.devicePixelRatio;
+        }
+      });
+      await loader.start();
+      expect([canvas.width, canvas.height]).toEqual([600, 300]);
+      expect(canvas.style).toEqual({ width: '300px', height: '150px' });
+      await loader.stop();
+      expect(canvas.style).toEqual({ width: '', height: '' });
+      expect([canvas.width, canvas.height]).toEqual([300, 150]);
+    }
+  } finally {
+    if (previousCanvas === undefined) delete globalThis.HTMLCanvasElement;
+    else globalThis.HTMLCanvasElement = previousCanvas;
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
   }
 });
 

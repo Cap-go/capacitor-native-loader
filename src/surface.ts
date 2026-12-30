@@ -14,6 +14,47 @@ import type {
 } from './definitions.js';
 import { normalizeSurfaceStyle, WebLoaderSurfaceRenderer, type WebLoaderSurfaceState } from './surface-web-renderer.js';
 
+function pinIntrinsicCanvasSize(canvas: HTMLCanvasElement): (() => void) | undefined {
+  if (typeof window === 'undefined') return;
+  const { style } = canvas;
+  const inlineWidth = style.width;
+  const inlineHeight = style.height;
+  const autoWidth = !inlineWidth || inlineWidth === 'auto';
+  const autoHeight = !inlineHeight || inlineHeight === 'auto';
+  if (!autoWidth && !autoHeight) return;
+
+  const { width, height } = window.getComputedStyle(canvas);
+  const originalWidth = canvas.getAttribute('width');
+  const originalHeight = canvas.getAttribute('height');
+  const restoreBitmap = () => {
+    if (originalWidth === null) canvas.removeAttribute('width');
+    else canvas.setAttribute('width', originalWidth);
+    if (originalHeight === null) canvas.removeAttribute('height');
+    else canvas.setAttribute('height', originalHeight);
+  };
+
+  // Probe before the client observes or transfers the canvas. Leave stylesheet-sized axes responsive.
+  canvas.width = Math.floor(canvas.width / 2);
+  canvas.height = Math.floor(canvas.height / 2);
+  const resized = window.getComputedStyle(canvas);
+  const pinWidth = autoWidth && resized.width !== width;
+  const pinHeight = autoHeight && resized.height !== height;
+  restoreBitmap();
+  if (!pinWidth && !pinHeight) return;
+  if (pinWidth) style.width = width;
+  if (pinHeight) style.height = height;
+
+  return () => {
+    // Restore intrinsic dimensions before removing the pins so restarts use the original layout.
+    try {
+      restoreBitmap();
+    } finally {
+      if (pinWidth && style.width === width) style.width = inlineWidth;
+      if (pinHeight && style.height === height) style.height = inlineHeight;
+    }
+  };
+}
+
 function serializeLoaderOptions(options: Partial<NativeLoaderSurfaceUpdateOptions>): Record<string, string> {
   const payload: Record<string, string> = {};
   if (options.style !== undefined) payload.style = normalizeSurfaceStyle(options.style);
@@ -50,6 +91,7 @@ export class NativeLoaderSurface {
   private readonly options: NativeLoaderSurfaceOptions;
   private state: WebLoaderSurfaceState;
 
+  private restoreCanvasSize?: () => void;
   private client: NativeSurfaceClient | null = null;
   private viewController: NativeViewController | null = null;
   private webRenderer: WebLoaderSurfaceRenderer | null = null;
@@ -150,6 +192,7 @@ export class NativeLoaderSurface {
       throw new Error('NativeLoaderSurface in "canvas" mode requires an HTMLCanvasElement target.');
     }
 
+    this.restoreCanvasSize = pinIntrinsicCanvasSize(this.target);
     this.client = new SurfaceClientCtor(this.target, {
       ...this.options,
       surfaceId: this.surfaceId,
@@ -190,10 +233,14 @@ export class NativeLoaderSurface {
       await backend.unmount();
     }
 
-    if (this.client) {
-      const backend = this.client;
-      this.client = null;
-      await backend.stop();
+    const client = this.client;
+    this.client = null;
+    const restore = this.restoreCanvasSize;
+    this.restoreCanvasSize = undefined;
+    try {
+      await client?.stop();
+    } finally {
+      restore?.();
     }
   }
 
