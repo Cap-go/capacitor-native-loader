@@ -4,6 +4,16 @@ const mount = mock(async () => {});
 const unmount = mock(async () => {});
 mock.module('@capacitor/core', () => ({ Capacitor: { isNativePlatform: () => true } }));
 mock.module('@capgo/capacitor-native-surface', () => ({
+  NativeSurfaceClient: class {
+    constructor(canvas, config) {
+      this.canvas = canvas;
+      this.config = config;
+    }
+    async start() {
+      if (this.config.useWorker !== false) this.canvas.transferControlToOffscreen();
+    }
+    async stop() {}
+  },
   NativeViewController: class {
     constructor(_target, config) {
       this.config = config;
@@ -91,4 +101,53 @@ test('intrinsic canvas dimensions stabilize at 2x and transparent starts clear',
     if (previous === undefined) delete globalThis.window;
     else globalThis.window = previous;
   }
+});
+
+test('canvas mode can restart on the same canvas unless worker transfer is requested', async () => {
+  const previous = globalThis.HTMLCanvasElement;
+  try {
+    globalThis.HTMLCanvasElement = class {
+      transferred = false;
+      transferControlToOffscreen() {
+        if (this.transferred) throw new DOMException('Already transferred', 'InvalidStateError');
+        this.transferred = true;
+      }
+    };
+    const canvas = new HTMLCanvasElement();
+    const loader = new NativeLoaderSurface(canvas);
+    await loader.start();
+    await loader.stop();
+    await loader.start();
+    await loader.stop();
+    expect(canvas.transferred).toBe(false);
+
+    const workerLoader = new NativeLoaderSurface(canvas, { useWorker: true });
+    await workerLoader.start();
+    expect(canvas.transferred).toBe(true);
+    await workerLoader.stop();
+  } finally {
+    if (previous === undefined) delete globalThis.HTMLCanvasElement;
+    else globalThis.HTMLCanvasElement = previous;
+  }
+});
+
+test('native view bursts queue only one follow-up mount with the latest state', async () => {
+  const loader = new NativeLoaderSurface({}, { mode: 'native-view' });
+  await loader.start();
+  mount.mockClear();
+  const entered = Promise.withResolvers();
+  const pending = Promise.withResolvers();
+  mount.mockImplementationOnce(() => {
+    entered.resolve();
+    return pending.promise;
+  });
+  const first = loader.setText('Starting');
+  await entered.promise;
+  const updates = Array.from({ length: 100 }, (_, i) => loader.setProgress((i + 1) / 100));
+  updates.push(loader.setText('Done'));
+  pending.resolve();
+  await Promise.all([first, ...updates]);
+  expect(mount).toHaveBeenCalledTimes(2);
+  expect(mount.mock.calls.at(-1)[0].options).toMatchObject({ progress: '1', text: 'Done' });
+  await loader.stop();
 });

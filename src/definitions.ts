@@ -578,6 +578,15 @@ export interface NativeLoaderSurfaceOptions
   alpha?: boolean;
 
   /**
+   * Decode Mode A frames in a worker where supported. Transferring control to
+   * OffscreenCanvas is permanent. Use a fresh canvas and loader for each restart
+   * when enabled. Android fixes encoder dimensions at startup, so restart after
+   * resizing to encode at the new resolution.
+   * @default false
+   */
+  useWorker?: boolean;
+
+  /**
    * Forward canvas input events to the native producer.
    * @default false
    */

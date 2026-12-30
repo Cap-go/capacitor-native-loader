@@ -83,7 +83,7 @@ npm install @capgo/capacitor-native-loader @capgo/capacitor-native-surface
 npx cap sync
 ```
 
-For embedded loaders, install both packages directly in your app before running `npx cap sync` so Capacitor registers native-surface. Fullscreen-only Android apps can omit the second package.
+For embedded loaders, install both packages directly in your app before running `npx cap sync` so Capacitor registers native-surface. Fullscreen-only Android and CocoaPods apps can omit the second package. For CocoaPods apps using `NativeLoaderSurface`, `npx cap sync ios` adds the `CapgoCapacitorNativeSurface` pod from the directly installed package.
 
 ## Usage
 
@@ -213,6 +213,10 @@ await loader.setStyle('bars', { text: 'Uploading...' });
 await loader.setProgress(null); // back to indeterminate
 await loader.stop();
 ```
+
+By default, `useWorker: false` lets you call `stop()` and `start()` on the same canvas. With `useWorker: true`, supported browsers permanently transfer the canvas to a worker. Create a new canvas and loader to restart.
+
+Android fixes the encoder dimensions when streaming starts. Resizing the canvas scales the existing frames. To encode at the new resolution, stop the loader and start it again after resizing.
 
 ### Mode B: Native View Embedding (`viewType: 'native-loader-view'`)
 

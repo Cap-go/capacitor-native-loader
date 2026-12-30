@@ -56,6 +56,7 @@ export class NativeLoaderSurface {
   private ownedWebCanvas: HTMLCanvasElement | null = null;
   private operations = Promise.resolve();
   private generation = 0;
+  private pendingRemount?: Promise<void>;
 
   private enqueue(operation: () => Promise<void>): Promise<void> {
     const result = this.operations.then(operation);
@@ -153,6 +154,7 @@ export class NativeLoaderSurface {
       producer: 'native-loader',
       fps: this.options.fps ?? 60,
       alpha,
+      useWorker: this.options.useWorker ?? false,
       forwardInput: this.options.forwardInput ?? false,
       options: nativeOptions,
     });
@@ -164,6 +166,7 @@ export class NativeLoaderSurface {
    */
   public async stop(): Promise<void> {
     this.generation++;
+    this.pendingRemount = undefined;
     return this.enqueue(() => this.releaseBackend());
   }
 
@@ -233,16 +236,24 @@ export class NativeLoaderSurface {
   public async update(options: NativeLoaderSurfaceUpdateOptions): Promise<void> {
     this.applyLocalState(options);
     const generation = this.generation;
+    if (this.mode === 'native-view' && Capacitor.isNativePlatform()) {
+      // The controller reads options only at mount. Share one queued remount per burst.
+      this.pendingRemount ??= this.enqueue(async () => {
+        if (generation !== this.generation) return;
+        this.pendingRemount = undefined;
+        if (!this.viewController) return;
+        await this.releaseBackend();
+        if (generation === this.generation) await this.startBackend(generation);
+      });
+      return this.pendingRemount;
+    }
+
     return this.enqueue(async () => {
       if (generation !== this.generation) return;
       if (this.webRenderer) {
         this.webRenderer.applyUpdate(options);
       } else if (this.client) {
         await this.client.sendCommand('update', serializeLoaderOptions(options));
-      } else if (this.viewController) {
-        // NativeViewController accepts visual options only at mount time.
-        await this.releaseBackend();
-        if (generation === this.generation) await this.startBackend(generation);
       }
     });
   }

@@ -71,7 +71,14 @@ class NativeLoaderEmbeddedView(
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        renderer.render(canvas, width.toFloat(), height.toFloat(), elapsedTime, state)
+        val density = resources.displayMetrics.density
+        val checkpoint = canvas.save()
+        try {
+            canvas.scale(density, density)
+            renderer.render(canvas, width / density, height / density, elapsedTime, state)
+        } finally {
+            canvas.restoreToCount(checkpoint)
+        }
     }
 }
 
