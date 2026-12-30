@@ -12,7 +12,7 @@ import type {
   NativeLoaderSurfaceStyleOptions,
   NativeLoaderSurfaceUpdateOptions,
 } from './definitions.js';
-import { pinIntrinsicCanvasSize } from './surface-sizing.js';
+import { observeCanvasSize, pinIntrinsicCanvasSize } from './surface-sizing.js';
 import { normalizeSurfaceStyle, WebLoaderSurfaceRenderer, type WebLoaderSurfaceState } from './surface-web-renderer.js';
 
 function serializeLoaderOptions(options: Partial<NativeLoaderSurfaceUpdateOptions>): Record<string, string> {
@@ -152,7 +152,15 @@ export class NativeLoaderSurface {
       throw new Error('NativeLoaderSurface in "canvas" mode requires an HTMLCanvasElement target.');
     }
 
-    this.restoreCanvasSize = pinIntrinsicCanvasSize(this.target);
+    const pin = pinIntrinsicCanvasSize(this.target);
+    if (pin) {
+      const disconnect =
+        pin.update && this.options.autoResize !== false ? observeCanvasSize(this.target, pin.update, true) : undefined;
+      this.restoreCanvasSize = () => {
+        disconnect?.();
+        pin.restore();
+      };
+    }
     this.client = new SurfaceClientCtor(this.target, {
       ...this.options,
       surfaceId: this.surfaceId,

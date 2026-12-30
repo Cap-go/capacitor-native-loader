@@ -1,4 +1,6 @@
-export function pinIntrinsicCanvasSize(canvas: HTMLCanvasElement): (() => void) | undefined {
+export function pinIntrinsicCanvasSize(
+  canvas: HTMLCanvasElement,
+): { update?: () => void; restore: () => void } | undefined {
   if (typeof window === 'undefined') return;
   const { style } = canvas;
   const inlineWidth = style.width;
@@ -7,7 +9,14 @@ export function pinIntrinsicCanvasSize(canvas: HTMLCanvasElement): (() => void) 
   const autoHeight = !inlineHeight || inlineHeight === 'auto';
   if (!autoWidth && !autoHeight) return;
 
-  const { width: computedWidth, height: computedHeight, maxWidth, maxHeight } = window.getComputedStyle(canvas);
+  const {
+    width: computedWidth,
+    height: computedHeight,
+    maxWidth,
+    maxHeight,
+    aspectRatio,
+  } = window.getComputedStyle(canvas);
+  const constrained = (maxWidth && maxWidth !== 'none') || (maxHeight && maxHeight !== 'none');
   const { width, height } = canvas;
   const originalWidth = canvas.getAttribute('width');
   const originalHeight = canvas.getAttribute('height');
@@ -33,44 +42,77 @@ export function pinIntrinsicCanvasSize(canvas: HTMLCanvasElement): (() => void) 
       pinnedHeight = computedHeight === 'auto' ? `${height}px` : computedHeight;
     }
 
-    // A CSS maximum can mask growth. Probe below the cap and pin only the constrained
-    // axis to its natural size so the other axis can still follow the aspect ratio.
-    const cappedWidth = autoWidth && !pinnedWidth && maxWidth && maxWidth !== 'none';
-    const cappedHeight = autoHeight && !pinnedHeight && maxHeight && maxHeight !== 'none';
+    // Either maximum can mask growth on both axes. Probe below the cap.
     // Round toward a wider ratio when testing width (and taller for height). A
     // responsive axis cannot shrink merely because the probe rounded its ratio.
-    if (cappedWidth && height > 0) {
+    if (constrained && autoWidth && !pinnedWidth && height > 0) {
       canvas.width = Math.max(1, Math.ceil(width / height));
       canvas.height = 1;
       if (parseFloat(window.getComputedStyle(canvas).width) < parseFloat(computedWidth)) pinnedWidth = `${width}px`;
     }
-    if (cappedHeight && width > 0) {
+    if (constrained && autoHeight && !pinnedHeight && width > 0) {
       canvas.width = 1;
       canvas.height = Math.max(1, Math.ceil(height / width));
       if (parseFloat(window.getComputedStyle(canvas).height) < parseFloat(computedHeight)) pinnedHeight = `${height}px`;
     }
-
-    if (cappedWidth && cappedHeight && pinnedWidth && pinnedHeight) {
-      // A one-pixel height removes the height constraint from the width probe.
-      // If the canvas can now grow wider, max-height was the binding limit.
-      canvas.width = width * 2;
-      canvas.height = 1;
-      if (parseFloat(window.getComputedStyle(canvas).width) > parseFloat(computedWidth)) pinnedWidth = '';
-      else pinnedHeight = '';
-    }
   } finally {
     restoreBitmap();
   }
-  if (pinnedWidth) style.width = pinnedWidth;
-  if (pinnedHeight) style.height = pinnedHeight;
 
-  return () => {
+  const inlineRatio = style.aspectRatio;
+  let pinnedRatio = '';
+  let update: (() => void) | undefined;
+  if (constrained && pinnedWidth && pinnedHeight && width > 0 && height > 0) {
+    if (!aspectRatio || aspectRatio === 'auto') {
+      pinnedRatio = style.aspectRatio = `${width} / ${height}`;
+    }
+    update = () => {
+      // Start width-led. A clipped height means the other maximum now binds.
+      style.width = pinnedWidth = `${width}px`;
+      style.height = pinnedHeight = 'auto';
+      const box = window.getComputedStyle(canvas);
+      const h = parseFloat(box.height);
+      if (h > 0 && parseFloat(box.width) / h > (width / height) * 1.01) {
+        style.width = pinnedWidth = 'auto';
+        style.height = pinnedHeight = `${height}px`;
+      }
+    };
+    update();
+  } else {
+    if (pinnedWidth) style.width = pinnedWidth;
+    if (pinnedHeight) style.height = pinnedHeight;
+  }
+
+  const restore = () => {
     // Restore intrinsic dimensions before removing the pins so restarts use the original layout.
     try {
       restoreBitmap();
     } finally {
+      if (pinnedRatio && style.aspectRatio === pinnedRatio) style.aspectRatio = inlineRatio;
       if (pinnedWidth && style.width === pinnedWidth) style.width = inlineWidth;
       if (pinnedHeight && style.height === pinnedHeight) style.height = inlineHeight;
     }
+  };
+  return { update, restore };
+}
+
+// The binding constraint can change even when the canvas itself stays the same size.
+export function observeCanvasSize(canvas: HTMLCanvasElement, resize: () => void, observeParent: boolean): () => void {
+  let frame: number | undefined;
+  const schedule = () => {
+    if (frame !== undefined) return;
+    frame = requestAnimationFrame(() => {
+      frame = undefined;
+      resize();
+    });
+  };
+  const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(schedule) : undefined;
+  observer?.observe(canvas);
+  if (observeParent && canvas.parentElement) observer?.observe(canvas.parentElement);
+  if (!observer) window.addEventListener?.('resize', schedule);
+  return () => {
+    observer?.disconnect();
+    if (!observer) window.removeEventListener?.('resize', schedule);
+    if (frame !== undefined) cancelAnimationFrame(frame);
   };
 }

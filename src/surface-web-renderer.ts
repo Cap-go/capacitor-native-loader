@@ -1,7 +1,7 @@
 import type { SurfaceTelemetry } from '@capgo/capacitor-native-surface';
 
 import type { NativeLoaderSurfaceStyle, NativeLoaderSurfaceUpdateOptions } from './definitions.js';
-import { pinIntrinsicCanvasSize } from './surface-sizing.js';
+import { observeCanvasSize, pinIntrinsicCanvasSize } from './surface-sizing.js';
 
 interface RgbaColor {
   r: number;
@@ -143,9 +143,9 @@ export class WebLoaderSurfaceRenderer {
   private readonly onTelemetry?: (stats: SurfaceTelemetry) => void;
   private state: WebLoaderSurfaceState;
 
-  private restoreCanvasSize?: () => void;
+  private sizePin?: ReturnType<typeof pinIntrinsicCanvasSize>;
   private rafId: number | null = null;
-  private resizeObserver: ResizeObserver | null = null;
+  private disconnectResize?: () => void;
   private running = false;
   private elapsedTime = 0;
   private lastFrameMs = 0;
@@ -168,11 +168,8 @@ export class WebLoaderSurfaceRenderer {
     this.lastFrameMs = performance.now();
     this.lastStatsMs = this.lastFrameMs;
 
-    if (autoResize && typeof ResizeObserver !== 'undefined') {
-      this.resizeObserver = new ResizeObserver(() => {
-        this.syncCanvasSize();
-      });
-      this.resizeObserver.observe(this.canvas);
+    if (autoResize) {
+      this.disconnectResize = observeCanvasSize(this.canvas, () => this.syncCanvasSize(), !!this.sizePin?.update);
     }
 
     const tick = (now: number) => {
@@ -196,13 +193,15 @@ export class WebLoaderSurfaceRenderer {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
     }
-    this.resizeObserver?.disconnect();
-    this.resizeObserver = null;
-    this.restoreCanvasSize?.();
-    this.restoreCanvasSize = undefined;
+    this.disconnectResize?.();
+    this.disconnectResize = undefined;
+    this.sizePin?.restore();
+    this.sizePin = undefined;
   }
 
   public syncCanvasSize(): void {
+    if (this.sizePin) this.sizePin.update?.();
+    else this.sizePin = pinIntrinsicCanvasSize(this.canvas);
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     // Computed dimensions exclude transforms and use the same box as inline CSS.
     const layout = window.getComputedStyle(this.canvas);
@@ -225,7 +224,6 @@ export class WebLoaderSurfaceRenderer {
     const nextWidth = Math.max(64, Math.round((cssWidth * dpr) / 2) * 2);
     const nextHeight = Math.max(64, Math.round((cssHeight * dpr) / 2) * 2);
     if (this.canvas.width !== nextWidth || this.canvas.height !== nextHeight) {
-      this.restoreCanvasSize ??= pinIntrinsicCanvasSize(this.canvas);
       this.canvas.width = nextWidth;
       this.canvas.height = nextHeight;
     }

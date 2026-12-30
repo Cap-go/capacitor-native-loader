@@ -164,85 +164,114 @@ test('web preserves stylesheet width and auto height after DPR 2 bitmap rounding
 });
 
 test.each([
+  [600, '400', 'none', 'width'],
+  [600, '400', '100%', 'width'],
   [200, '400', '100%', 'width'],
   [200, 'auto', '100%', 'width'],
   [200, '400', '100vh', 'width'],
   [600, '100', '100%', 'height'],
-])('canvas in %i×%s with max-height %s pins only %s', (containerWidth, containerHeight, maxHeight, axis) => {
-  const previous = globalThis.window;
-  const canvas = new TestCanvas();
-  canvas.style = { width: '', height: '' };
-  let limitWidth = containerWidth;
-  let limitHeight = maxHeight === '100vh' ? 760 : Number(containerHeight) || Infinity;
-  try {
-    globalThis.window = {
-      getComputedStyle: ({ width, height, style }) => {
-        const scale = Math.min(1, limitWidth / width, limitHeight / height);
-        let usedWidth = width * scale;
-        let usedHeight = height * scale;
-        if (style.width) {
-          usedWidth = Math.min(limitWidth, parseFloat(style.width));
-          usedHeight = Math.min(limitHeight, (usedWidth * height) / width);
-        }
-        if (style.height) {
-          usedHeight = Math.min(limitHeight, parseFloat(style.height));
-          if (!style.width) usedWidth = Math.min(limitWidth, (usedHeight * width) / height);
-        }
-        return { maxWidth: '100%', maxHeight, width: `${usedWidth}px`, height: `${usedHeight}px` };
-      },
-    };
-    const restore = pinIntrinsicCanvasSize(canvas);
-    expect(canvas.style).toEqual(axis === 'width' ? { width: '300px', height: '' } : { width: '', height: '150px' });
-    canvas.width = 400;
-    canvas.height = 200;
-    expect(window.getComputedStyle(canvas)).toMatchObject({ width: '200px', height: '100px' });
-    limitWidth = 600;
-    limitHeight = 400;
-    expect(window.getComputedStyle(canvas)).toMatchObject({ width: '300px', height: '150px' });
-    restore();
-    expect(canvas.style).toEqual({ width: '', height: '' });
-    expect([canvas.width, canvas.height]).toEqual([300, 150]);
-  } finally {
-    if (previous === undefined) delete globalThis.window;
-    else globalThis.window = previous;
-  }
-});
-
-test.each([100, 200])('native max-width at %ipx allows growth only up to the original intrinsic width', async (initial) => {
-  const previousCanvas = globalThis.HTMLCanvasElement;
-  const previousWindow = globalThis.window;
-  let container = initial;
-  try {
-    globalThis.HTMLCanvasElement = TestCanvas;
-    globalThis.window = {
-      getComputedStyle: ({ width, height, style }) => {
-        const usedWidth = Math.min(container, parseFloat(style.width) || width);
-        return {
-          maxWidth: '100%',
-          width: `${usedWidth}px`,
-          height: style.height || `${(usedWidth * height) / width}px`,
-        };
-      },
-    };
+])(
+  'canvas in %i×%s with max-height %s starts with %s and reconciles on resize',
+  (containerWidth, containerHeight, maxHeight, axis) => {
+    const previous = globalThis.window;
     const canvas = new TestCanvas();
-    canvas.style = { width: '', height: '' };
-    const loader = new NativeLoaderSurface(canvas);
-    await loader.start();
-    canvas.width = initial * 2;
-    canvas.height = initial;
-    expect(window.getComputedStyle(canvas)).toMatchObject({ width: `${initial}px`, height: `${initial / 2}px` });
-    container = 600;
-    expect(window.getComputedStyle(canvas)).toMatchObject({ width: '300px', height: '150px' });
-    await loader.stop();
-    expect(canvas.style).toEqual({ width: '', height: '' });
-    expect([canvas.width, canvas.height]).toEqual([300, 150]);
-  } finally {
-    if (previousCanvas === undefined) delete globalThis.HTMLCanvasElement;
-    else globalThis.HTMLCanvasElement = previousCanvas;
-    if (previousWindow === undefined) delete globalThis.window;
-    else globalThis.window = previousWindow;
-  }
-});
+    canvas.style = { width: '', height: '', aspectRatio: '' };
+    let limitWidth = containerWidth;
+    let limitHeight = maxHeight === '100vh' ? 760 : Number(containerHeight) || Infinity;
+    try {
+      globalThis.window = {
+        getComputedStyle: ({ width, height, style }) => {
+          const scale = Math.min(1, limitWidth / width, limitHeight / height);
+          let usedWidth = width * scale;
+          let usedHeight = height * scale;
+          if (style.width && style.width !== 'auto') {
+            usedWidth = Math.min(limitWidth, parseFloat(style.width));
+            usedHeight = Math.min(limitHeight, (usedWidth * height) / width);
+          }
+          if (style.height && style.height !== 'auto') {
+            usedHeight = Math.min(limitHeight, parseFloat(style.height));
+            if (style.width === 'auto') usedWidth = Math.min(limitWidth, (usedHeight * width) / height);
+          }
+          return { maxWidth: '100%', maxHeight, width: `${usedWidth}px`, height: `${usedHeight}px` };
+        },
+      };
+      const pin = pinIntrinsicCanvasSize(canvas);
+      expect(canvas.style[axis]).toBe(axis === 'width' ? '300px' : '150px');
+      expect(canvas.style.aspectRatio).toBe('300 / 150');
+      canvas.width = 400;
+      canvas.height = 200;
+      const sizes =
+        axis === 'height'
+          ? [
+              [200, 400],
+              [600, 100],
+            ]
+          : [
+              [600, 100],
+              [200, 400],
+            ];
+      for (const [w, h] of sizes) {
+        limitWidth = w;
+        limitHeight = maxHeight === '100%' ? h : Infinity;
+        pin.update();
+        const clipped = w === 200 || limitHeight === 100;
+        expect(window.getComputedStyle(canvas)).toMatchObject({
+          width: clipped ? '200px' : '300px',
+          height: clipped ? '100px' : '150px',
+        });
+      }
+      limitWidth = 600;
+      limitHeight = 400;
+      pin.update();
+      expect(window.getComputedStyle(canvas)).toMatchObject({ width: '300px', height: '150px' });
+      pin.restore();
+      expect(canvas.style).toEqual({ width: '', height: '', aspectRatio: '' });
+      expect([canvas.width, canvas.height]).toEqual([300, 150]);
+    } finally {
+      if (previous === undefined) delete globalThis.window;
+      else globalThis.window = previous;
+    }
+  },
+);
+
+test.each([100, 200])(
+  'native max-width at %ipx allows growth only up to the original intrinsic width',
+  async (initial) => {
+    const previousCanvas = globalThis.HTMLCanvasElement;
+    const previousWindow = globalThis.window;
+    let container = initial;
+    try {
+      globalThis.HTMLCanvasElement = TestCanvas;
+      globalThis.window = {
+        getComputedStyle: ({ width, height, style }) => {
+          const usedWidth = Math.min(container, parseFloat(style.width) || width);
+          return {
+            maxWidth: '100%',
+            width: `${usedWidth}px`,
+            height: style.height === 'auto' || !style.height ? `${(usedWidth * height) / width}px` : style.height,
+          };
+        },
+      };
+      const canvas = new TestCanvas();
+      canvas.style = { width: '', height: '' };
+      const loader = new NativeLoaderSurface(canvas);
+      await loader.start();
+      canvas.width = initial * 2;
+      canvas.height = initial;
+      expect(window.getComputedStyle(canvas)).toMatchObject({ width: `${initial}px`, height: `${initial / 2}px` });
+      container = 600;
+      expect(window.getComputedStyle(canvas)).toMatchObject({ width: '300px', height: '150px' });
+      await loader.stop();
+      expect(canvas.style).toEqual({ width: '', height: '' });
+      expect([canvas.width, canvas.height]).toEqual([300, 150]);
+    } finally {
+      if (previousCanvas === undefined) delete globalThis.HTMLCanvasElement;
+      else globalThis.HTMLCanvasElement = previousCanvas;
+      if (previousWindow === undefined) delete globalThis.window;
+      else globalThis.window = previousWindow;
+    }
+  },
+);
 
 test.each([
   ['none', 300],
