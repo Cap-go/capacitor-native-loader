@@ -32,7 +32,14 @@ export function pinIntrinsicCanvasSize(
   };
 
   const { x, y } = canvasInsets(computed);
-  const cappedBorderBox = constrained && (x > 0 || y > 0) && autoWidth && autoHeight && width > 0 && height > 0;
+  const cappedBorderBox =
+    (!aspectRatio || aspectRatio.startsWith('auto')) &&
+    constrained &&
+    (x > 0 || y > 0) &&
+    autoWidth &&
+    autoHeight &&
+    width > 0 &&
+    height > 0;
   const naturalWidth = `${width + x}px`;
   const naturalHeight = `${height + y}px`;
   // Grow past CSS minimums without changing the intrinsic ratio, even for odd dimensions.

@@ -242,6 +242,42 @@ test('a capped border-box preserves padding as the parent shrinks and grows', ()
   }
 });
 
+test('a capped border-box respects a square stylesheet aspect-ratio', () => {
+  const previous = globalThis.window;
+  const canvas = new TestCanvas();
+  canvas.style = { width: '', height: '', aspectRatio: '' };
+  let limit = 220;
+  try {
+    globalThis.window = {
+      devicePixelRatio: 2,
+      getComputedStyle: ({ width, style }) => {
+        const outer = Math.min(limit, parseFloat(style.width) || width + 20);
+        return {
+          boxSizing: 'border-box',
+          maxWidth: '100%',
+          aspectRatio: '1 / 1',
+          paddingLeft: '10px',
+          paddingRight: '10px',
+          paddingTop: '10px',
+          paddingBottom: '10px',
+          width: `${outer}px`,
+          height: `${parseFloat(style.height) || outer}px`,
+        };
+      },
+    };
+    const renderer = new WebLoaderSurfaceRenderer(canvas, { alpha: true, state: {} });
+    for (limit of [220, 800, 160]) {
+      renderer.syncCanvasSize();
+      const outer = Math.min(limit, 320);
+      expect(window.getComputedStyle(canvas)).toMatchObject({ width: `${outer}px`, height: `${outer}px` });
+      expect([canvas.width, canvas.height]).toEqual([(outer - 20) * 2, (outer - 20) * 2]);
+    }
+    renderer.stop();
+  } finally {
+    globalThis.window = previous;
+  }
+});
+
 test.each([0, 120, 360])('capped native border-box ignores bitmap changes with min-width %ipx', (minimum) => {
   const previous = globalThis.window;
   const canvas = new TestCanvas();
