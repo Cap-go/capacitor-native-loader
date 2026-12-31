@@ -116,7 +116,7 @@ end
 
 ### Upgrading from an app-installed Native Surface
 
-Earlier versions asked apps to install `@capgo/capacitor-native-surface` themselves. Remove it from your app's dependencies, or upgrade it to 9.1.0 or later: 9.0.x lacks the registration API this plugin calls. Embedded loaders now also need `plugins.NativeLoader.nativeSurface: true` as shown above; without it, sync leaves Native Surface out of the build. Then run `bunx cap sync`.
+Earlier versions asked apps to install `@capgo/capacitor-native-surface` themselves. Remove it from your app's dependencies, or upgrade it to 9.1.0 or later: 9.0.x lacks the registration API this plugin calls. Embedded loaders now rely on `plugins.NativeLoader.nativeSurface: true` as shown above, so set it rather than counting on the direct dependency. The flag keeps Native Surface out of the build only when the app does not list it itself. Then run `bunx cap sync`.
 
 ## Usage
 
