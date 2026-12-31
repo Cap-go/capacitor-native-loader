@@ -16,7 +16,7 @@ Pod::Spec.new do |s|
   end
   s.subspec 'Surface' do |surface|
     surface.dependency 'CapgoCapacitorNativeLoader/Core'
-    surface.dependency 'CapgoCapacitorNativeSurface', '~> 9.0'
+    surface.dependency 'CapgoCapacitorNativeSurface', '~> 9.1'
   end
   s.ios.deployment_target = '16.0'
   s.dependency 'Capacitor'
