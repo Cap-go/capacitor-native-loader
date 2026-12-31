@@ -8,7 +8,7 @@ import CapgoCapacitorNativeSurface
 
 @objc(NativeLoaderPlugin)
 public class NativeLoaderPlugin: CAPPlugin, CAPBridgedPlugin {
-    private let pluginVersion: String = "9.0.4"
+    private let pluginVersion: String = "9.1.0"
     public let identifier = "NativeLoaderPlugin"
     public let jsName = "NativeLoader"
     public let pluginMethods: [CAPPluginMethod] = [
