@@ -83,7 +83,7 @@ bun add @capgo/capacitor-native-loader
 bunx cap sync
 ```
 
-Fullscreen loaders work out of the box. For embedded DOM loaders (`NativeLoaderSurface`), turn on Native Surface in your Capacitor config, then sync. Nothing else to install or edit: the sync hook adds the native code on iOS and Android. Fullscreen-only apps leave it off and ship no extra code.
+Fullscreen loaders work out of the box. For embedded DOM loaders (`NativeLoaderSurface`), turn on Native Surface in your Capacitor config, then sync. Nothing else to install or edit: the sync hook adds the native code on iOS (Swift Package Manager) and Android. Fullscreen-only apps leave it off and ship no extra code.
 
 ```ts
 import type { CapacitorConfig } from '@capacitor/cli';
@@ -102,6 +102,16 @@ export default config;
 
 ```sh
 bunx cap sync
+```
+
+On iOS the sync hook configures Swift Package Manager, the Capacitor 9 default. CocoaPods apps opt in by hand: add the `Surface` subspec and Native Surface to `ios/App/Podfile`, outside the generated `capacitor_pods` block, then run `bunx cap sync ios`:
+
+```ruby
+target 'App' do
+  capacitor_pods
+  pod 'CapgoCapacitorNativeLoader/Surface', :path => '../../node_modules/@capgo/capacitor-native-loader'
+  pod 'CapgoCapacitorNativeSurface', :path => '../../node_modules/@capgo/capacitor-native-surface'
+end
 ```
 
 ## Usage
