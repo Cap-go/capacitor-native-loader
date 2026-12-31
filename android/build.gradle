@@ -18,7 +18,16 @@ buildscript {
 
 apply plugin: 'com.android.library'
 
+def surfaceProject = findProject(':capgo-capacitor-native-surface')
+
 android {
+    sourceSets {
+        main.kotlin.srcDir(surfaceProject ? 'src/main/surface' : 'src/main/fullscreen')
+        if (surfaceProject) {
+            test.kotlin.srcDir 'src/surfaceTest/kotlin'
+        }
+    }
+
     namespace = "app.capgo.nativeloader"
     compileSdk = rootProject.hasProperty('compileSdkVersion') ? rootProject.ext.compileSdkVersion : 37
     defaultConfig {
@@ -53,6 +62,9 @@ repositories {
 dependencies {
     implementation fileTree(dir: 'libs', include: ['*.jar'])
     implementation project(':capacitor-android')
+    if (surfaceProject) {
+        implementation surfaceProject
+    }
     implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
     implementation "androidx.core:core:$androidxCoreVersion"
     implementation "com.airbnb.android:lottie:6.7.1"

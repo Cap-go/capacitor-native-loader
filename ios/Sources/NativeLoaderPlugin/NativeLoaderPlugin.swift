@@ -1,5 +1,10 @@
 import Foundation
 import Capacitor
+#if canImport(CapgoNativeSurfaceCore)
+import CapgoNativeSurfaceCore
+#elseif canImport(CapgoCapacitorNativeSurface)
+import CapgoCapacitorNativeSurface
+#endif
 
 @objc(NativeLoaderPlugin)
 public class NativeLoaderPlugin: CAPPlugin, CAPBridgedPlugin {
@@ -20,6 +25,16 @@ public class NativeLoaderPlugin: CAPPlugin, CAPBridgedPlugin {
     ]
 
     private let implementation = NativeLoader.shared
+
+    override public func load() {
+        super.load()
+        #if canImport(CapgoNativeSurfaceCore) || canImport(CapgoCapacitorNativeSurface)
+        NativeSurfaceRegistry.shared.registerProducer(type: "native-loader") {
+            NativeLoaderSurfaceProducer()
+        }
+        NativeSurfaceRegistry.shared.registerViewProvider(NativeLoaderViewProvider())
+        #endif
+    }
 
     @objc func configure(_ call: CAPPluginCall) {
         let defaults = call.getObject("defaults") ?? [:]

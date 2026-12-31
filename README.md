@@ -79,9 +79,19 @@ Use the `capacitor-plugins` skill from `cap-go/capacitor-skills` to install the 
 If you prefer Manual Setup, install the plugin by running the following commands and follow the platform-specific instructions below:
 
 ```bash
-npm install @capgo/capacitor-native-loader
+npm install @capgo/capacitor-native-loader @capgo/capacitor-native-surface
 npx cap sync
 ```
+
+For embedded loaders, install both packages directly in your app before running `npx cap sync` so Capacitor registers native-surface. Fullscreen-only Android and CocoaPods apps can omit the second package.
+
+**CocoaPods with embedded loaders** — Add this line inside the `App` target in `ios/App/Podfile`, immediately after the `capacitor_pods` call and outside the generated function.
+
+```ruby
+pod 'CapgoCapacitorNativeLoader/Surface', :path => '../../node_modules/@capgo/capacitor-native-loader'
+```
+
+Use the same path as the generated loader pod. Run `npx cap sync ios` again. The Surface subspec makes the native-surface module available to the loader so it registers both embedded modes. Fullscreen-only apps use the default Core subspec without Podfile changes.
 
 ## Usage
 
@@ -183,6 +193,60 @@ await NativeLoader.show({
     type: 'image',
   },
 });
+```
+
+## Embedded DOM Loaders (`@capgo/capacitor-native-surface`)
+
+Embed 60fps native animated loaders directly inside any DOM card, button, or skeleton container without blocking fullscreen overlays.
+
+### Mode A: GPU-to-Canvas Transparent Loader (`producer: 'native-loader'`)
+
+Streams native frames with stacked RGB+Alpha transparency (`alpha: true` by default) directly into a `<canvas>`, with a Canvas2D fallback on web:
+
+```typescript
+import { NativeLoaderSurface } from '@capgo/capacitor-native-loader';
+
+// Set both CSS dimensions to control the layout independently of the high-DPI bitmap.
+const canvas = document.querySelector<HTMLCanvasElement>('#card-loader')!;
+canvas.style.width = '100%';
+canvas.style.height = '160px';
+const loader = new NativeLoaderSurface(canvas, {
+  style: 'ring', // 'spinner' | 'ring' | 'pulse' | 'dots' | 'bars' | 'orbit' | 'wave' | 'halo' | 'siri'
+  accentColor: '#38bdf8',
+  secondaryColor: '#8b5cf6',
+  text: 'Syncing...',
+  alpha: true,
+});
+
+await loader.start();
+await loader.setProgress(0.65);
+await loader.setStyle('bars', { text: 'Uploading...' });
+await loader.setProgress(null); // back to indeterminate
+await loader.stop();
+```
+
+By default, `useWorker: false` lets you call `stop()` and `start()` on the same canvas. With `useWorker: true`, supported browsers permanently transfer the canvas to a worker. Create a new canvas and loader to restart.
+
+Android fixes the encoder dimensions when streaming starts. Resizing the canvas scales the existing frames. To encode at the new resolution, stop the loader and start it again after resizing.
+
+### Mode B: Native View Embedding (`viewType: 'native-loader-view'`)
+
+Mount a real native `UIView` / Android `View` inside any DOM container using `mode: 'native-view'`:
+
+```typescript
+import { NativeLoaderSurface } from '@capgo/capacitor-native-loader';
+
+const slot = document.querySelector<HTMLElement>('#button-loader')!;
+const loader = new NativeLoaderSurface(slot, {
+  mode: 'native-view',
+  placement: 'same-layer',
+  style: 'spinner',
+  accentColor: '#ffffff',
+});
+
+await loader.start();
+// Later:
+await loader.stop();
 ```
 
 ## Native Calls
@@ -566,11 +630,11 @@ Current loader state.
 
 #### PluginVersionResult
 
-Plugin version payload.
+Plugin version response payload.
 
-| Prop          | Type                | Description                                                 |
-| ------------- | ------------------- | ----------------------------------------------------------- |
-| **`version`** | <code>string</code> | Version identifier returned by the platform implementation. |
+| Prop          | Type                | Description                               |
+| ------------- | ------------------- | ----------------------------------------- |
+| **`version`** | <code>string</code> | Native/web implementation version string. |
 
 
 ### Type Aliases

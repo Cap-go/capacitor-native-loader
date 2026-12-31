@@ -13,6 +13,11 @@ import org.json.JSONObject
 class NativeLoaderPlugin : Plugin() {
     private val pluginVersion = "9.0.4"
 
+    override fun load() {
+        super.load()
+        registerLoaderSurfaces(context?.applicationContext)
+    }
+
     @PluginMethod
     fun configure(call: PluginCall) {
         val defaults = call.getObject("defaults")?.toMap() ?: emptyMap()

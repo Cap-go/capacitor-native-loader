@@ -8,3 +8,4 @@ const NativeLoader = registerPlugin<NativeLoaderPlugin>('NativeLoader', {
 
 export * from './definitions.js';
 export { NativeLoader };
+export { NativeLoaderSurface } from './surface.js';
