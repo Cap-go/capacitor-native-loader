@@ -5,6 +5,9 @@ import CapgoNativeSurfaceCore
 #elseif canImport(CapgoCapacitorNativeSurface)
 import CapgoCapacitorNativeSurface
 #endif
+#if canImport(CapacitorNativeSurfacePlugin)
+import CapacitorNativeSurfacePlugin
+#endif
 
 @objc(NativeLoaderPlugin)
 public class NativeLoaderPlugin: CAPPlugin, CAPBridgedPlugin {
@@ -33,6 +36,10 @@ public class NativeLoaderPlugin: CAPPlugin, CAPBridgedPlugin {
             NativeLoaderSurfaceProducer()
         }
         NativeSurfaceRegistry.shared.registerViewProvider(NativeLoaderViewProvider())
+        #endif
+        #if canImport(CapacitorNativeSurfacePlugin) || canImport(CapgoCapacitorNativeSurface)
+        // Apps turn this on with plugins.NativeLoader.nativeSurface; they never register NativeSurface themselves.
+        CapacitorNativeSurfacePlugin.ensureRegistered(on: bridge)
         #endif
     }
 

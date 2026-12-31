@@ -1,6 +1,19 @@
 import type { NativeSurfaceClientOptions, NativeViewPlacement } from '@capgo/capacitor-native-surface';
 
 /**
+ * Capacitor config for `plugins.NativeLoader`.
+ */
+export interface NativeLoaderConfig {
+  /**
+   * Compile in the embedded DOM loaders (`NativeLoaderSurface`, built on Native Surface).
+   * Disabled by default. Run `bunx cap sync` and rebuild the native app after changing it.
+   * Nothing else to install: the sync hook adds the native code on iOS and Android.
+   * @default false
+   */
+  nativeSurface?: boolean;
+}
+
+/**
  * Built-in native loader renderer.
  *
  * - `siri`: blurred, rotating multi-orb loader inspired by assistant listening UI.

@@ -15,7 +15,7 @@ class NativeLoaderPlugin : Plugin() {
 
     override fun load() {
         super.load()
-        registerLoaderSurfaces(context?.applicationContext)
+        registerLoaderSurfaces(context?.applicationContext, bridge)
     }
 
     @PluginMethod
