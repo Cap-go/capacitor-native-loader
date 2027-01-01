@@ -14,7 +14,7 @@
     "@capacitor/ios": "^9.0.0",
     "@capgo/capacitor-native-loader": "file:..",
     "@capacitor/splash-screen": "^9.0.2",
-    "@capgo/capacitor-native-surface": "^9.0.0"
+    "@capgo/capacitor-native-surface": "^9.1.1"
   },
   "devDependencies": {
     "@capacitor/cli": "^9.0.0",

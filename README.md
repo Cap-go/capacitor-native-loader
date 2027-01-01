@@ -79,19 +79,34 @@ Use the `capacitor-plugins` skill from `cap-go/capacitor-skills` to install the 
 If you prefer Manual Setup, install the plugin by running the following commands and follow the platform-specific instructions below:
 
 ```bash
-npm install @capgo/capacitor-native-loader @capgo/capacitor-native-surface
-npx cap sync
+bun add @capgo/capacitor-native-loader
+bunx cap sync
 ```
 
-For embedded loaders, install both packages directly in your app before running `npx cap sync` so Capacitor registers native-surface. Fullscreen-only Android and CocoaPods apps can omit the second package.
+Fullscreen loaders work out of the box. For embedded DOM loaders (`NativeLoaderSurface`), turn on Native Surface in your Capacitor config, then sync. Nothing else to install or edit: the sync hook adds the native code on iOS and Android. Fullscreen-only apps leave it off and ship no extra code.
 
-**CocoaPods with embedded loaders** — Add this line inside the `App` target in `ios/App/Podfile`, immediately after the `capacitor_pods` call and outside the generated function.
+```ts
+import type { CapacitorConfig } from '@capacitor/cli';
+import type { NativeLoaderConfig } from '@capgo/capacitor-native-loader';
 
-```ruby
-pod 'CapgoCapacitorNativeLoader/Surface', :path => '../../node_modules/@capgo/capacitor-native-loader'
+const config: CapacitorConfig = {
+  plugins: {
+    NativeLoader: {
+      nativeSurface: true,
+    } satisfies NativeLoaderConfig,
+  },
+};
+
+export default config;
 ```
 
-Use the same path as the generated loader pod. Run `npx cap sync ios` again. The Surface subspec makes the native-surface module available to the loader so it registers both embedded modes. Fullscreen-only apps use the default Core subspec without Podfile changes.
+```sh
+bunx cap sync
+```
+
+### Upgrading from an app-installed Native Surface
+
+Earlier versions asked apps to install `@capgo/capacitor-native-surface` themselves. Remove it from your app's dependencies. Embedded loaders now need `plugins.NativeLoader.nativeSurface: true` as shown above. Then run `bunx cap sync`.
 
 ## Usage
 
@@ -195,9 +210,9 @@ await NativeLoader.show({
 });
 ```
 
-## Embedded DOM Loaders (`@capgo/capacitor-native-surface`)
+## Embedded DOM Loaders (Native Surface)
 
-Embed 60fps native animated loaders directly inside any DOM card, button, or skeleton container without blocking fullscreen overlays.
+Embed 60fps native animated loaders directly inside any DOM card, button, or skeleton container without blocking fullscreen overlays. Requires `plugins.NativeLoader.nativeSurface: true` in your Capacitor config (see Install).
 
 ### Mode A: GPU-to-Canvas Transparent Loader (`producer: 'native-loader'`)
 
