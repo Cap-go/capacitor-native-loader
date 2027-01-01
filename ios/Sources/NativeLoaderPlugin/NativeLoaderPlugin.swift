@@ -11,7 +11,7 @@ import CapacitorNativeSurfacePlugin
 
 @objc(NativeLoaderPlugin)
 public class NativeLoaderPlugin: CAPPlugin, CAPBridgedPlugin {
-    private let pluginVersion: String = "9.1.0"
+    private let pluginVersion: String = "9.2.0"
     public let identifier = "NativeLoaderPlugin"
     public let jsName = "NativeLoader"
     public let pluginMethods: [CAPPluginMethod] = [

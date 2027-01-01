@@ -11,7 +11,7 @@ import org.json.JSONObject
 
 @CapacitorPlugin(name = "NativeLoader")
 class NativeLoaderPlugin : Plugin() {
-    private val pluginVersion = "9.1.0"
+    private val pluginVersion = "9.2.0"
 
     override fun load() {
         super.load()
